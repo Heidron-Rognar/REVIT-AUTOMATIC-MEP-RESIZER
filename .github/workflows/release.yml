@@ -98,6 +98,15 @@ jobs:
           if-no-files-found: error
 
       # The updater is tested on Windows against a local stand-in for the GitHub API.
+      - name: Check the updater script
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path MepResizerUpdate.ps1), [ref]$tokens, [ref]$errors) | Out-Null
+          foreach ($error in $errors) { Write-Host "::error title=Syntax error in MepResizerUpdate.ps1::$($error.Message) (line $($error.Extent.StartLineNumber))" }
+          if ($errors.Count -gt 0) { exit 1 }
+
       - name: Install (PowerShell 7)
         run: python .github/test/updater_test.py install
 

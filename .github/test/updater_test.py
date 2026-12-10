@@ -80,6 +80,8 @@ def fail(title, body=''):
     """Reports the failure; on GitHub Actions as an annotation, so it shows on the run."""
     body = str(body)
     if os.environ.get('GITHUB_ACTIONS'):
+        # Newlines have to be escaped, or the annotation keeps only the first line.
+        body = body.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
         for start in range(0, max(len(body), 1), 6000):
             print(f'::error title={title}::{body[start:start + 6000]}')
     else:
