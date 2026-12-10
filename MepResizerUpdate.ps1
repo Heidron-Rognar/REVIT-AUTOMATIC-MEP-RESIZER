@@ -76,6 +76,17 @@ function Invoke-Download {
     }
 }
 
+function Expand-Package {
+    param([string] $Zip, [string] $Destination)
+
+    if (Test-Path $Destination) { Remove-Item -Path $Destination -Recurse -Force }
+
+    # Expand-Archive fails on some Windows PowerShell 5.1 installations
+    # ("Cannot find an overload for ExtractToDirectory"), so unpack with .NET directly.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Destination)
+}
+
 function Get-AssetUri {
     param($Asset)
 
@@ -137,9 +148,8 @@ function Install-Package {
             $zip = Join-Path $temp $asset.name
             Invoke-Download -Uri (Get-AssetUri $asset) -Path $zip -Accept $null
 
-            # No -Force: Windows PowerShell 5.1 fails with it on some .NET Framework versions.
             $package = Join-Path $temp "R$($item.Version)"
-            Expand-Archive -Path $zip -DestinationPath $package
+            Expand-Package -Zip $zip -Destination $package
 
             foreach ($file in 'MepResizer.addin', 'MepResizer.Revit.dll', 'MepResizer.Core.dll', 'MepResizer.version.txt') {
                 if (-not (Test-Path (Join-Path $package $file))) {
@@ -305,7 +315,7 @@ try {
                 Invoke-Download -Uri (Get-AssetUri $asset) -Path $zip -Accept 'application/octet-stream'
 
                 $package = Join-Path $temp 'updater'
-                Expand-Archive -Path $zip -DestinationPath $package
+                Expand-Package -Zip $zip -Destination $package
                 $new = Join-Path $package 'MepResizerUpdate.ps1'
 
                 if (Test-Path $new) {
