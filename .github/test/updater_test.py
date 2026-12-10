@@ -180,8 +180,8 @@ def case_decline(shell):
 
     process = run_updater(shell, UPDATER, ['-ApiUrl', BASE, '-AddinsRoot', str(ADDINS)], answer='n\n')
     expect_success(process, 'decline')
-    if 'Update?' not in process.stdout:
-        fail('decline: the updater did not ask', describe(process))
+    if 'Nothing was changed.' not in process.stdout:
+        fail('decline: the updater did not report that nothing was changed', describe(process))
     expect_installed('2024', BASE_VERSION)
     expect_installed('2026', BASE_VERSION)
 
