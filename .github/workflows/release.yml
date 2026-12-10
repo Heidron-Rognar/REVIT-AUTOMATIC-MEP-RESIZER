@@ -142,7 +142,7 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           path: artifacts
-          pattern: MepResizer-*
+          pattern: MepResizer*
           merge-multiple: true
 
       - name: Publish the release
@@ -152,6 +152,18 @@ jobs:
         run: |
           tag="v${VERSION#v}"
           ls -l artifacts
+
+          # Every package has to be there, the updater included.
+          missing=""
+          for revit in 2022 2023 2024 2025 2026 2027; do
+            [ -f "artifacts/MepResizer-R$revit.zip" ] || missing="$missing MepResizer-R$revit.zip"
+          done
+          set -- artifacts/MepResizerUpdate-*.zip
+          [ -f "$1" ] || missing="$missing MepResizerUpdate-v<number>.zip"
+          if [ -n "$missing" ]; then
+            echo "::error title=Release $tag failed::Missing packages:$missing"
+            exit 1
+          fi
 
           notes=$(cat <<'NOTES'
           MEP Resizer for Revit 2022 to 2027.
