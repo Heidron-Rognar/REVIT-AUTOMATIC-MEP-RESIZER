@@ -137,8 +137,9 @@ function Install-Package {
             $zip = Join-Path $temp $asset.name
             Invoke-Download -Uri (Get-AssetUri $asset) -Path $zip -Accept $null
 
+            # No -Force: Windows PowerShell 5.1 fails with it on some .NET Framework versions.
             $package = Join-Path $temp "R$($item.Version)"
-            Expand-Archive -Path $zip -DestinationPath $package -Force
+            Expand-Archive -Path $zip -DestinationPath $package
 
             foreach ($file in 'MepResizer.addin', 'MepResizer.Revit.dll', 'MepResizer.Core.dll', 'MepResizer.version.txt') {
                 if (-not (Test-Path (Join-Path $package $file))) {
@@ -304,7 +305,7 @@ try {
                 Invoke-Download -Uri (Get-AssetUri $asset) -Path $zip -Accept 'application/octet-stream'
 
                 $package = Join-Path $temp 'updater'
-                Expand-Archive -Path $zip -DestinationPath $package -Force
+                Expand-Archive -Path $zip -DestinationPath $package
                 $new = Join-Path $package 'MepResizerUpdate.ps1'
 
                 if (Test-Path $new) {
