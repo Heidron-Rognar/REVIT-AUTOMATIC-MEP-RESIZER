@@ -2,8 +2,11 @@ name: Build and release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
+  pull_request:
   workflow_dispatch:
     inputs:
       version:
@@ -45,6 +48,8 @@ jobs:
       fail-fast: false
       matrix:
         revit: ['2022', '2023', '2024', '2025', '2026', '2027']
+    env:
+      PACKAGE_VERSION: ${{ inputs.version || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '0.0.0-dev' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -59,7 +64,7 @@ jobs:
 
       - name: Package
         shell: pwsh
-        run: ./tools/package.ps1 -RevitVersion ${{ matrix.revit }} -Version "${{ inputs.version || github.ref_name }}"
+        run: ./tools/package.ps1 -RevitVersion ${{ matrix.revit }} -Version $env:PACKAGE_VERSION
 
       - uses: actions/upload-artifact@v4
         with:
@@ -84,7 +89,7 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version || github.ref_name }}
+          VERSION: ${{ inputs.version || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '0.0.0-dev' }}
         run: |
           tag="v${VERSION#v}"
           if gh release view "$tag" >/dev/null 2>&1; then
