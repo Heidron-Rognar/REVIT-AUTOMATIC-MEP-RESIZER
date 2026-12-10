@@ -200,7 +200,8 @@ function Invoke-Update {
     }
 
     if ($Versions) {
-        $targets = @($Versions | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+        # "2024,2026" and "2024, 2026" are accepted as well as -Versions 2024 2026.
+        $targets = @($Versions | ForEach-Object { "$_" -split '[,\s]+' } | Where-Object { $_ })
     }
     else {
         $withAddin = @($folders | Where-Object { Test-Path (Join-Path $_.FullName 'MepResizer.addin') })
