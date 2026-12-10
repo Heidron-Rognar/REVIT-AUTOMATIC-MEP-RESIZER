@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<RevitAddIns>
+  <AddIn Type="Application">
+    <Name>MEP Resizer</Name>
+    <Assembly>MepResizer.Revit.dll</Assembly>
+    <AddInId>8C3F1D2A-6B54-4E79-9A1C-5D0E7B2F4A63</AddInId>
+    <FullClassName>MepResizer.Revit.App</FullClassName>
+    <VendorId>MEPRESIZER</VendorId>
+    <VendorDescription>MEP Resizer add-in</VendorDescription>
+  </AddIn>
+</RevitAddIns>

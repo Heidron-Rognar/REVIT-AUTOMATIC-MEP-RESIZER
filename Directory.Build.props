@@ -1,0 +1,32 @@
+<Project>
+
+  <!--
+    One build configuration per Revit version.
+
+      dotnet build MepResizer.sln -c "Release R2024"     (or pick the configuration in Visual Studio)
+      dotnet build MepResizer.sln -p:RevitVersion=2024   (works with any configuration name)
+
+    The target frameworks follow the Revit API itself (msbuild/RevitVersions.props):
+      2022, 2023, 2024   .NET Framework 4.8
+      2025, 2026         .NET 8
+      2027               .NET 10
+  -->
+  <PropertyGroup>
+    <RevitVersion Condition="'$(RevitVersion)' == '' and ('$(Configuration)' == 'Debug R2022' or '$(Configuration)' == 'Release R2022')">2022</RevitVersion>
+    <RevitVersion Condition="'$(RevitVersion)' == '' and ('$(Configuration)' == 'Debug R2023' or '$(Configuration)' == 'Release R2023')">2023</RevitVersion>
+    <RevitVersion Condition="'$(RevitVersion)' == '' and ('$(Configuration)' == 'Debug R2024' or '$(Configuration)' == 'Release R2024')">2024</RevitVersion>
+    <RevitVersion Condition="'$(RevitVersion)' == '' and ('$(Configuration)' == 'Debug R2025' or '$(Configuration)' == 'Release R2025')">2025</RevitVersion>
+    <RevitVersion Condition="'$(RevitVersion)' == '' and ('$(Configuration)' == 'Debug R2026' or '$(Configuration)' == 'Release R2026')">2026</RevitVersion>
+    <RevitVersion Condition="'$(RevitVersion)' == '' and ('$(Configuration)' == 'Debug R2027' or '$(Configuration)' == 'Release R2027')">2027</RevitVersion>
+    <RevitVersion Condition="'$(RevitVersion)' == ''">2026</RevitVersion>
+  </PropertyGroup>
+
+  <Import Project="msbuild/RevitVersions.props" />
+
+  <!-- Keep the output of each Revit version apart. -->
+  <PropertyGroup>
+    <BaseIntermediateOutputPath>obj/R$(RevitVersion)/</BaseIntermediateOutputPath>
+    <BaseOutputPath>bin/R$(RevitVersion)/</BaseOutputPath>
+  </PropertyGroup>
+
+</Project>

@@ -1,0 +1,33 @@
+<Project>
+
+  <!--
+    Target framework and Revit API reference assemblies for each Revit version.
+
+      2022, 2023, 2024   .NET Framework 4.8
+      2025, 2026         .NET 8
+      2027               .NET 10
+
+    RevitApiVersion is the version of the Nice3point.Revit.Api.* packages on NuGet.
+  -->
+  <PropertyGroup>
+    <RevitTargetFramework Condition="'$(RevitVersion)' == '2022' or '$(RevitVersion)' == '2023' or '$(RevitVersion)' == '2024'">net48</RevitTargetFramework>
+    <RevitTargetFramework Condition="'$(RevitVersion)' == '2025' or '$(RevitVersion)' == '2026'">net8.0-windows</RevitTargetFramework>
+    <RevitTargetFramework Condition="'$(RevitVersion)' == '2027'">net10.0-windows</RevitTargetFramework>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <RevitApiVersion Condition="'$(RevitVersion)' == '2022'">2022.1.80</RevitApiVersion>
+    <RevitApiVersion Condition="'$(RevitVersion)' == '2023'">2023.1.90</RevitApiVersion>
+    <RevitApiVersion Condition="'$(RevitVersion)' == '2024'">2024.3.60</RevitApiVersion>
+    <RevitApiVersion Condition="'$(RevitVersion)' == '2025'">2025.4.60</RevitApiVersion>
+    <RevitApiVersion Condition="'$(RevitVersion)' == '2026'">2026.4.10</RevitApiVersion>
+    <RevitApiVersion Condition="'$(RevitVersion)' == '2027'">2027.4.0</RevitApiVersion>
+  </PropertyGroup>
+
+  <!-- REVIT2022 ... REVIT2027, for code that depends on the Revit version. -->
+  <PropertyGroup>
+    <DefineConstants Condition="'$(DefineConstants)' == ''">REVIT$(RevitVersion)</DefineConstants>
+    <DefineConstants Condition="'$(DefineConstants)' != ''">$(DefineConstants);REVIT$(RevitVersion)</DefineConstants>
+  </PropertyGroup>
+
+</Project>
