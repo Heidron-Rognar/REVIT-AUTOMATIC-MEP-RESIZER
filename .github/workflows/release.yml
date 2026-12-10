@@ -1,0 +1,94 @@
+name: Build and release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version for the packages, for example 0.1.0'
+        required: false
+        default: '0.0.0-dev'
+      publish:
+        description: 'Publish a GitHub release with the packages'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: 'true'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 'true'
+
+jobs:
+  test:
+    name: Engine tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.x'
+
+      - name: Run the tests
+        run: dotnet run --project tests/MepResizer.Core.Tests -c Release
+
+  build:
+    name: Revit ${{ matrix.revit }}
+    needs: test
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        revit: ['2022', '2023', '2024', '2025', '2026', '2027']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.x
+            10.x
+
+      - name: Build
+        run: dotnet build src/MepResizer.Revit/MepResizer.Revit.csproj -c Release -p:RevitVersion=${{ matrix.revit }}
+
+      - name: Package
+        shell: pwsh
+        run: ./tools/package.ps1 -RevitVersion ${{ matrix.revit }} -Version "${{ inputs.version || github.ref_name }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MepResizer-R${{ matrix.revit }}
+          path: artifacts/MepResizer-R${{ matrix.revit }}.zip
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: MepResizer-R*
+          merge-multiple: true
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          tag="v${VERSION#v}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" artifacts/*.zip --clobber
+          else
+            gh release create "$tag" artifacts/*.zip --title "MEP Resizer $tag" --generate-notes
+          fi
