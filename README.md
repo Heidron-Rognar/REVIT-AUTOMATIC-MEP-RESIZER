@@ -45,6 +45,22 @@ src/MepResizer.Revit/bin/R2026/Release R2026/net8.0-windows/
 
 Copy the contents of that folder to `%APPDATA%\Autodesk\Revit\Addins\<version>\` (for example `...\Addins\2026\`), or build with `-p:CopyToRevitAddins=true`. The add-in then appears on the **MEP Resizer** tab.
 
+### Install without building
+
+Every [release](https://github.com/Heidron-Rognar/REVIT-AUTOMATIC-MEP-RESIZER/releases) holds a ready-built zip per Revit version and the updater.
+
+1. Download `MepResizerUpdate-v1.zip`, extract it to a folder you keep (for example `Documents\MEP Resizer`) and run `update.cmd`.
+2. It shows the latest version and the Revit versions on your computer and asks `Update? (y/n)`. Answer `y` and it installs the add-in into `%APPDATA%\Autodesk\Revit\Addins\<version>`.
+3. Run `update.cmd` again whenever you want the newest version. It tells you when there is nothing to do.
+
+Close Revit before updating. The previous installation is copied to `%LOCALAPPDATA%\MepResizer\backup` first.
+
+| Command | Effect |
+| --- | --- |
+| `update.cmd` | Ask, then install or update |
+| `update.cmd -Yes` | Install or update without asking |
+| `update.cmd -Versions 2026` | Only the named Revit versions |
+
 ## Using the add-in
 
 ### 1. Rule Sets
@@ -139,6 +155,9 @@ src/MepResizer.Revit/         the add-in
 tests/MepResizer.Core.Tests/  tests for the engine
 msbuild/RevitVersions.props   version to framework and reference-assembly mapping
 Directory.Build.props         configuration to Revit version mapping
+update.cmd, MepResizerUpdate.ps1   the updater: installs and updates from the GitHub releases
+tools/package.ps1             packs the build of one Revit version into a zip
+.github/workflows/release.yml tests, builds, packs and publishes the releases
 ```
 
 ## Tests
@@ -151,7 +170,7 @@ The tests need no test framework package; they cover the hydraulics against refe
 
 ## Verification status
 
-* The engine is covered by 134 tests, which pass.
-* The Revit layer was compiled against the official Revit API reference assemblies of all six versions (2022.1.80 to 2027.4.0).
-* The WPF dialogs were type-checked against a stand-in for the WPF assemblies, because no WPF reference assemblies were available where the code was written. The WPF code and the ribbon icon assignment have not been compiled against real WPF.
-* The add-in has not been run inside Revit. Try it on a copy of a model first. The reading of fitting sizes from temporary instances and the type change have only been compiled, never executed.
+* The engine is covered by 134 tests. They run on every build in GitHub Actions.
+* Every pull request, and every push to `main` or a `v*` tag, is built with MSBuild on Windows for all six Revit versions (2022 to 2027) and packed into a zip.
+* The updater is tested on Windows against a local stand-in for the GitHub API, with PowerShell 7 and with Windows PowerShell 5.1: install, nothing to do, decline, accept, and replacing itself with a newer updater.
+* The add-in itself has not been run inside Revit. Try it on a copy of a model first. The reading of fitting sizes from temporary instances and the type change have been compiled but never executed.
