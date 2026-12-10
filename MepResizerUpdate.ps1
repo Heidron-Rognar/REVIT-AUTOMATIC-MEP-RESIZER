@@ -298,15 +298,16 @@ try {
     # ---- a newer updater hands over to it ----------------------------------------
     if (-not $ReplaceUpdaterIn -and $PSScriptRoot) {
         $newest = 0
+        $newestName = ''
         foreach ($asset in $assets) {
-            if ($asset.name -match '^MepResizerUpdate-(\d+)\.zip$') {
+            if ($asset.name -match '^MepResizerUpdate-v?(\d+)\.zip$') {
                 $number = [int]$Matches[1]
-                if ($number -gt $newest) { $newest = $number }
+                if ($number -gt $newest) { $newest = $number; $newestName = $asset.name }
             }
         }
 
         if ($newest -gt $UpdaterVersion) {
-            $asset = $assets | Where-Object { $_.name -eq "MepResizerUpdate-$newest.zip" } | Select-Object -First 1
+            $asset = $assets | Where-Object { $_.name -eq $newestName } | Select-Object -First 1
             $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('MepResizerUpdate-' + [guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $temp | Out-Null
 
@@ -356,12 +357,12 @@ catch {
 
 # ---- put this version of the updater in place of the one that started it ----------
 if ($ReplaceUpdaterIn) {
-    $zipName = "MepResizerUpdate-$UpdaterVersion.zip"
+    $zipName = "MepResizerUpdate-v$UpdaterVersion.zip"
 
     try {
         Copy-Item -Path (Join-Path $PSScriptRoot 'MepResizerUpdate.ps1') -Destination (Join-Path $ReplaceUpdaterIn 'MepResizerUpdate.ps1') -Force
         Copy-Item -Path (Join-Path $PSScriptRoot 'update.cmd') -Destination (Join-Path $ReplaceUpdaterIn 'update.cmd') -Force
-        Remove-Item -Path (Join-Path $ReplaceUpdaterIn $zipName) -Force -ErrorAction SilentlyContinue
+        Remove-Item -Path (Join-Path $ReplaceUpdaterIn 'MepResizerUpdate-*.zip') -Force -ErrorAction SilentlyContinue
         Write-Host "The updater in $ReplaceUpdaterIn is now version $UpdaterVersion." -ForegroundColor Cyan
     }
     catch {

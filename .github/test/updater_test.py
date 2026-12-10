@@ -127,6 +127,30 @@ def expect_installed(revit, version):
         fail(f'Revit {revit}: wrong version', f'expected {version}, found {installed_version(revit)}')
 
 
+def check_updater_package():
+    """The zip the workflow packs has to be named like the one the updater looks for."""
+    packages = sorted((ROOT / 'artifacts').glob('MepResizerUpdate-*.zip'))
+    if len(packages) != 1:
+        fail('updater package: expected one artifacts/MepResizerUpdate-*.zip, found '
+             + ', '.join(package.name for package in packages))
+
+    name = packages[0].name
+    match = re.fullmatch(r'MepResizerUpdate-v?(\d+)\.zip', name)
+    if not match:
+        fail(f'updater package: {name} is not named MepResizerUpdate-v<number>.zip')
+
+    script = UPDATER.read_text(encoding='utf-8-sig')
+    current = re.search(r'^\$UpdaterVersion = (\d+)', script, re.M)
+    if not current or int(current.group(1)) != int(match.group(1)):
+        fail(f'updater package: {name} does not match the $UpdaterVersion of the script')
+
+    with zipfile.ZipFile(packages[0]) as archive:
+        names = set(archive.namelist())
+    for required in ('MepResizerUpdate.ps1', 'update.cmd'):
+        if required not in names:
+            fail(f'updater package: {name} does not contain {required}')
+
+
 def read_package_version(path):
     with zipfile.ZipFile(path) as archive:
         return archive.read('MepResizer.version.txt').decode('utf-8-sig').strip()
@@ -210,7 +234,7 @@ def case_selfupdate(shell):
     shutil.copy(UPDATER, USER_FOLDER / 'MepResizerUpdate.ps1')
     shutil.copy(ROOT / 'update.cmd', USER_FOLDER / 'update.cmd')
 
-    newer = WORK / 'MepResizerUpdate-2.zip'
+    newer = WORK / 'MepResizerUpdate-v2.zip'
     make_updater_zip(newer, 2)
     FILES[newer.name] = newer
 
@@ -222,7 +246,7 @@ def case_selfupdate(shell):
     replaced = (USER_FOLDER / 'MepResizerUpdate.ps1').read_text(encoding='utf-8-sig')
     if not re.search(r'^\$UpdaterVersion = 2\s*$', replaced, re.M):
         fail('self-update: the updater in the user folder was not replaced', describe(process))
-    if (USER_FOLDER / 'MepResizerUpdate-2.zip').exists():
+    if (USER_FOLDER / 'MepResizerUpdate-v2.zip').exists():
         fail('self-update: the downloaded zip was left next to the updater', describe(process))
 
 
@@ -244,6 +268,8 @@ def main():
         if not package.exists():
             fail(f'The package {package} is missing')
         FILES[package.name] = package
+
+    check_updater_package()
 
     BASE_VERSION = read_package_version(FILES['MepResizer-R2026.zip'])
     NEXT_VERSION = BASE_VERSION + '.1'

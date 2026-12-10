@@ -151,9 +151,27 @@ jobs:
           VERSION: ${{ inputs.version || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '0.0.0-dev' }}
         run: |
           tag="v${VERSION#v}"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" artifacts/*.zip --clobber
+          ls -l artifacts
+
+          notes=$(cat <<'NOTES'
+          MEP Resizer for Revit 2022 to 2027.
+
+          - `MepResizerUpdate-v1.zip` is the updater. Extract it to a folder you keep and run `update.cmd`. It asks y/n, then installs the add-in for the Revit versions on your computer.
+          - `MepResizer-R<version>.zip` is the add-in for one Revit version, to extract into %APPDATA%\Autodesk\Revit\Addins\<version>.
+
+          The add-in has not been run inside Revit yet: try it on a copy of a model.
+          NOTES
+          )
+
+          # This job does not check out the code, so gh has to be told the repository.
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            result=$(gh release upload "$tag" artifacts/*.zip --clobber --repo "$GITHUB_REPOSITORY" 2>&1) && status=0 || status=$?
           else
-            gh release create "$tag" artifacts/*.zip --title "MEP Resizer $tag" --generate-notes \
-              --notes "One zip per Revit version (MepResizer-R<version>.zip) and the updater (MepResizerUpdate-v1.zip). The add-in has not been run inside Revit yet: try it on a copy of a model."
+            result=$(gh release create "$tag" artifacts/*.zip --repo "$GITHUB_REPOSITORY" --title "MEP Resizer $tag" --notes "$notes" 2>&1) && status=0 || status=$?
+          fi
+
+          printf '%s\n' "$result"
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=Release $tag failed::$(printf '%s' "$result" | tail -n 5 | tr '\n' ' ')"
+            exit "$status"
           fi
