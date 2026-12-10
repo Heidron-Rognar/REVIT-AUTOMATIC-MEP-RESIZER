@@ -36,8 +36,11 @@ ADDINS = WORK / 'Addins'
 USER_FOLDER = WORK / 'updater'
 UPDATER = ROOT / 'MepResizerUpdate.ps1'
 
-TAG = 'v0.1.0'
+TAG = ''
 FILES = {}
+NEXT_FILES = {}
+BASE_VERSION = ''
+NEXT_VERSION = ''
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -124,6 +127,21 @@ def expect_installed(revit, version):
         fail(f'Revit {revit}: wrong version', f'expected {version}, found {installed_version(revit)}')
 
 
+def read_package_version(path):
+    with zipfile.ZipFile(path) as archive:
+        return archive.read('MepResizer.version.txt').decode('utf-8-sig').strip()
+
+
+def repack(source, target, version):
+    """Copies a package with another version in MepResizer.version.txt."""
+    with zipfile.ZipFile(source) as old, zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as new:
+        for item in old.infolist():
+            data = old.read(item.filename)
+            if item.filename == 'MepResizer.version.txt':
+                data = version.encode('ascii')
+            new.writestr(item, data)
+
+
 def make_updater_zip(path, version):
     script = UPDATER.read_text(encoding='utf-8-sig')
     patched, count = re.subn(r'^\$UpdaterVersion = \d+', f'$UpdaterVersion = {version}', script,
@@ -141,8 +159,8 @@ def case_install(shell):
     process = run_updater(shell, UPDATER, ['-ApiUrl', BASE, '-AddinsRoot', str(ADDINS),
                                            '-Versions', '2024,2026', '-Yes'])
     expect_success(process, 'install')
-    expect_installed('2024', '0.1.0')
-    expect_installed('2026', '0.1.0')
+    expect_installed('2024', BASE_VERSION)
+    expect_installed('2026', BASE_VERSION)
     if (ADDINS / '2022').exists():
         fail('install: a version that was not asked for was installed')
 
@@ -152,41 +170,40 @@ def case_uptodate(shell):
     expect_success(process, 'up to date')
     if 'already installed' not in process.stdout:
         fail('up to date: the updater did not report that it is up to date', describe(process))
-    expect_installed('2024', '0.1.0')
+    expect_installed('2024', BASE_VERSION)
 
 
 def case_decline(shell):
     global TAG
-    TAG = 'v0.2.0'
+    TAG = 'v' + NEXT_VERSION
+    FILES.update(NEXT_FILES)
+
     process = run_updater(shell, UPDATER, ['-ApiUrl', BASE, '-AddinsRoot', str(ADDINS)], answer='n\n')
     expect_success(process, 'decline')
     if 'Update?' not in process.stdout:
         fail('decline: the updater did not ask', describe(process))
-    expect_installed('2024', '0.1.0')
-    expect_installed('2026', '0.1.0')
+    expect_installed('2024', BASE_VERSION)
+    expect_installed('2026', BASE_VERSION)
 
 
 def case_accept(shell):
     global TAG
-    TAG = 'v0.2.0'
-    before = set()
+    TAG = 'v' + NEXT_VERSION
+    FILES.update(NEXT_FILES)
+
     backup_root = pathlib.Path(os.environ.get('LOCALAPPDATA', str(WORK))) / 'MepResizer' / 'backup'
-    if backup_root.exists():
-        before = set(backup_root.iterdir())
+    before = set(backup_root.iterdir()) if backup_root.exists() else set()
 
     process = run_updater(shell, UPDATER, ['-ApiUrl', BASE, '-AddinsRoot', str(ADDINS)], answer='y\n')
     expect_success(process, 'accept')
-    expect_installed('2024', '0.2.0')
-    expect_installed('2026', '0.2.0')
+    expect_installed('2024', NEXT_VERSION)
+    expect_installed('2026', NEXT_VERSION)
 
     if not backup_root.exists() or not set(backup_root.iterdir()) - before:
         fail('accept: the previous installation was not backed up', describe(process))
 
 
 def case_selfupdate(shell):
-    global TAG
-    TAG = 'v0.1.0'
-
     shutil.rmtree(ADDINS, ignore_errors=True)
     shutil.rmtree(USER_FOLDER, ignore_errors=True)
     USER_FOLDER.mkdir(parents=True)
@@ -200,7 +217,7 @@ def case_selfupdate(shell):
     process = run_updater(shell, USER_FOLDER / 'MepResizerUpdate.ps1',
                           ['-ApiUrl', BASE, '-AddinsRoot', str(ADDINS), '-Versions', '2026', '-Yes'])
     expect_success(process, 'self-update')
-    expect_installed('2026', '0.1.0')
+    expect_installed('2026', BASE_VERSION)
 
     replaced = (USER_FOLDER / 'MepResizerUpdate.ps1').read_text(encoding='utf-8-sig')
     if not re.search(r'^\$UpdaterVersion = 2\s*$', replaced, re.M):
@@ -210,7 +227,7 @@ def case_selfupdate(shell):
 
 
 def main():
-    global TAG
+    global TAG, BASE_VERSION, NEXT_VERSION
 
     parser = argparse.ArgumentParser()
     parser.add_argument('case', choices=['install', 'uptodate', 'decline', 'accept', 'selfupdate'])
@@ -220,11 +237,23 @@ def main():
     if shutil.which(options.shell) is None:
         fail(f'The shell {options.shell} is not available')
 
+    WORK.mkdir(parents=True, exist_ok=True)
+
     for revit in ('2022', '2023', '2024', '2025', '2026', '2027'):
         package = ROOT / 'artifacts' / f'MepResizer-R{revit}.zip'
         if not package.exists():
             fail(f'The package {package} is missing')
         FILES[package.name] = package
+
+    BASE_VERSION = read_package_version(FILES['MepResizer-R2026.zip'])
+    NEXT_VERSION = BASE_VERSION + '.1'
+    TAG = 'v' + BASE_VERSION
+
+    (WORK / 'next').mkdir(exist_ok=True)
+    for name, path in FILES.items():
+        target = WORK / 'next' / name
+        repack(path, target, NEXT_VERSION)
+        NEXT_FILES[name] = target
 
     server = http.server.ThreadingHTTPServer(('127.0.0.1', PORT), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
