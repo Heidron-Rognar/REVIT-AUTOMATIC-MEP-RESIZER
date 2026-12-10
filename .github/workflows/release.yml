@@ -1,0 +1,189 @@
+name: Build and release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version for the packages, for example 0.1.0'
+        required: false
+        default: '0.0.0-dev'
+      publish:
+        description: 'Publish a GitHub release with the packages'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: 'true'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 'true'
+
+jobs:
+  test:
+    name: Engine tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.x'
+
+      - name: Run the tests
+        run: dotnet run --project tests/MepResizer.Core.Tests -c Release
+
+  build:
+    name: Revit ${{ matrix.revit }}
+    needs: test
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        revit: ['2022', '2023', '2024', '2025', '2026', '2027']
+    env:
+      PACKAGE_VERSION: ${{ inputs.version || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '0.0.0-dev' }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            8.x
+            10.x
+
+      - name: Build
+        run: dotnet build src/MepResizer.Revit/MepResizer.Revit.csproj -c Release -p:RevitVersion=${{ matrix.revit }}
+
+      - name: Package
+        shell: pwsh
+        run: ./tools/package.ps1 -RevitVersion ${{ matrix.revit }} -Version $env:PACKAGE_VERSION
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: MepResizer-R${{ matrix.revit }}
+          path: artifacts/MepResizer-R${{ matrix.revit }}.zip
+          if-no-files-found: error
+
+  updater:
+    name: Updater
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v5
+        with:
+          path: artifacts
+          pattern: MepResizer-R*
+          merge-multiple: true
+
+      - name: Package the updater
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path MepResizerUpdate.ps1 -Pattern '^\$UpdaterVersion = (\d+)').Matches[0].Groups[1].Value
+          Compress-Archive -Path update.cmd, MepResizerUpdate.ps1 -DestinationPath "artifacts/MepResizerUpdate-v$version.zip" -Force
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: MepResizerUpdate
+          path: artifacts/MepResizerUpdate-v*.zip
+          if-no-files-found: error
+
+      # The updater is tested on Windows against a local stand-in for the GitHub API.
+      - name: Check the updater script
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path MepResizerUpdate.ps1), [ref]$tokens, [ref]$errors) | Out-Null
+          foreach ($error in $errors) { Write-Host "::error title=Syntax error in MepResizerUpdate.ps1::$($error.Message) (line $($error.Extent.StartLineNumber))" }
+          if ($errors.Count -gt 0) { exit 1 }
+
+      - name: Install (PowerShell 7)
+        run: python .github/test/updater_test.py install
+
+      - name: Already up to date (PowerShell 7)
+        run: python .github/test/updater_test.py uptodate
+
+      - name: Decline the update (PowerShell 7)
+        run: python .github/test/updater_test.py decline
+
+      - name: Accept the update (PowerShell 7)
+        run: python .github/test/updater_test.py accept
+
+      - name: Replace the updater itself (PowerShell 7)
+        run: python .github/test/updater_test.py selfupdate
+
+      - name: Install (Windows PowerShell 5.1)
+        run: python .github/test/updater_test.py install --shell powershell
+
+      - name: Accept the update (Windows PowerShell 5.1)
+        run: python .github/test/updater_test.py accept --shell powershell
+
+      - name: Replace the updater itself (Windows PowerShell 5.1)
+        run: python .github/test/updater_test.py selfupdate --shell powershell
+
+  release:
+    name: Release
+    needs: [build, updater]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          path: artifacts
+          pattern: MepResizer*
+          merge-multiple: true
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '0.0.0-dev' }}
+        run: |
+          tag="v${VERSION#v}"
+          ls -l artifacts
+
+          # Every package has to be there, the updater included.
+          missing=""
+          for revit in 2022 2023 2024 2025 2026 2027; do
+            [ -f "artifacts/MepResizer-R$revit.zip" ] || missing="$missing MepResizer-R$revit.zip"
+          done
+          set -- artifacts/MepResizerUpdate-*.zip
+          [ -f "$1" ] || missing="$missing MepResizerUpdate-v<number>.zip"
+          if [ -n "$missing" ]; then
+            echo "::error title=Release $tag failed::Missing packages:$missing"
+            exit 1
+          fi
+
+          notes=$(cat <<'NOTES'
+          MEP Resizer for Revit 2022 to 2027.
+
+          - `MepResizerUpdate-v1.zip` is the updater. Extract it to a folder you keep and run `update.cmd`. It asks y/n, then installs the add-in for the Revit versions on your computer.
+          - `MepResizer-R<version>.zip` is the add-in for one Revit version, to extract into %APPDATA%\Autodesk\Revit\Addins\<version>.
+
+          The add-in has not been run inside Revit yet: try it on a copy of a model.
+          NOTES
+          )
+
+          # This job does not check out the code, so gh has to be told the repository.
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            result=$(gh release upload "$tag" artifacts/*.zip --clobber --repo "$GITHUB_REPOSITORY" 2>&1) && status=0 || status=$?
+          else
+            result=$(gh release create "$tag" artifacts/*.zip --repo "$GITHUB_REPOSITORY" --title "MEP Resizer $tag" --notes "$notes" 2>&1) && status=0 || status=$?
+          fi
+
+          printf '%s\n' "$result"
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=Release $tag failed::$(printf '%s' "$result" | tail -n 5 | tr '\n' ' ')"
+            exit "$status"
+          fi
