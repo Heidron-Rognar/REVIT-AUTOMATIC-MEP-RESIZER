@@ -54,6 +54,8 @@ namespace MepResizer.Core.Rules
             SystemFilter = string.Empty;
             PipeTypeFilter = string.Empty;
             UseFallbackSizeTable = true;
+
+            Ducts = new DuctRules();
         }
 
         public string Name { get; set; }
@@ -122,6 +124,9 @@ namespace MepResizer.Core.Rules
         /// <summary>Use the built-in size table when the pipe type has none.</summary>
         public bool UseFallbackSizeTable { get; set; }
 
+        /// <summary>Rules for sizing ducts (method, targets, aspect ratio, air properties).</summary>
+        public DuctRules Ducts { get; set; }
+
         // ---- derived ----------------------------------------------------------------
 
         public FluidProperties GetFluid()
@@ -177,7 +182,8 @@ namespace MepResizer.Core.Rules
                 RoughnessMm = RoughnessMm,
                 SystemFilter = SystemFilter,
                 PipeTypeFilter = PipeTypeFilter,
-                UseFallbackSizeTable = UseFallbackSizeTable
+                UseFallbackSizeTable = UseFallbackSizeTable,
+                Ducts = Ducts != null ? Ducts.Clone() : new DuctRules()
             };
         }
 
@@ -235,6 +241,12 @@ namespace MepResizer.Core.Rules
             }
 
             return problems;
+        }
+
+        /// <summary>Returns the problems of the duct rules; empty when they are usable.</summary>
+        public IList<string> ValidateDucts()
+        {
+            return Ducts == null ? new List<string>() : Ducts.Validate();
         }
 
         public override string ToString()

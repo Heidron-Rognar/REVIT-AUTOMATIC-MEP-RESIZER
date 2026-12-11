@@ -21,6 +21,14 @@ namespace MepResizer.Revit.UI
 
         private static readonly string[] FluidOptions = { "Water", "Custom fluid" };
 
+        private static readonly string[] DuctMethodOptions =
+        {
+            "Equal friction",
+            "Constant velocity"
+        };
+
+        private static readonly string[] DuctRatioOptions = { "1:1", "2:1", "3:1", "4:1" };
+
         private static readonly string[] FrictionOptions =
         {
             "Hazen-Williams",
@@ -50,6 +58,15 @@ namespace MepResizer.Revit.UI
         private readonly TextBox _pipeTypeFilter;
         private readonly CheckBox _fallback;
 
+        private readonly ComboBox _ductMethod;
+        private readonly TextBox _ductVelocity;
+        private readonly TextBox _ductFriction;
+        private readonly ComboBox _ductRatio;
+        private readonly TextBox _ductDensity;
+        private readonly TextBox _ductViscosity;
+        private readonly TextBox _ductRoughness;
+        private readonly CheckBox _ductKeep;
+
         public RuleSetEditor(RuleSet ruleSet, UnitSystem units)
         {
             _ruleSet = ruleSet ?? throw new ArgumentNullException(nameof(ruleSet));
@@ -78,8 +95,20 @@ namespace MepResizer.Revit.UI
             _pipeTypeFilter = Ui.TextBox(ruleSet.PipeTypeFilter, 220);
             _fallback = Ui.CheckBox("Use the built-in size table when the pipe type has none", ruleSet.UseFallbackSizeTable);
 
+            DuctRules ducts = ruleSet.Ducts ?? new DuctRules();
+
+            _ductMethod = Ui.ComboBox(DuctMethodOptions, ducts.Method == DuctSizingMethod.ConstantVelocity ? 1 : 0);
+            _ductVelocity = Ui.TextBox(Format(UnitConverter.VelocityFromSi(ducts.TargetVelocityMps, VelocityUnit), 2), 120);
+            _ductFriction = Ui.TextBox(Format(UnitConverter.GradientFromSi(ducts.TargetFrictionPaPerM, DuctGradientUnit, ducts.AirDensityKgPerM3), 3), 120);
+            _ductRatio = Ui.ComboBox(DuctRatioOptions, Math.Max(0, Math.Min(3, ducts.MaxAspectRatio - 1)));
+            _ductDensity = Ui.TextBox(Format(UnitConverter.DensityFromSi(ducts.AirDensityKgPerM3, DensityUnit), 4), 120);
+            _ductViscosity = Ui.TextBox(Format(ducts.AirDynamicViscosityPaS, 8), 120);
+            _ductRoughness = Ui.TextBox(Format(UnitConverter.RoughnessFromMm(ducts.RoughnessMm, RoughnessUnit), _units == UnitSystem.Imperial ? 5 : 3), 120);
+            _ductKeep = Ui.CheckBox("Keep the current size when it already meets the target", ducts.KeepCompliantSizes);
+
             _fluid.SelectionChanged += OnSelectionChanged;
             _friction.SelectionChanged += OnSelectionChanged;
+            _ductMethod.SelectionChanged += OnSelectionChanged;
             UpdateEnabled();
         }
 
@@ -109,6 +138,21 @@ namespace MepResizer.Revit.UI
             Ui.AddRow(form, "System name contains", _systemFilter, null);
             Ui.AddRow(form, "Pipe type name contains", _pipeTypeFilter, null);
             Ui.AddRow(form, _fallback);
+
+            Ui.AddRow(form, Ui.Heading("Ducts"));
+            Ui.AddRow(form, "Sizing method", _ductMethod, null);
+            Ui.AddRow(form, "Target air velocity", _ductVelocity, UnitConverter.Symbol(VelocityUnit));
+            Ui.AddRow(form, "Target pressure loss per metre", _ductFriction, UnitConverter.Symbol(DuctGradientUnit));
+            Ui.AddRow(form, "Aspect ratio of rectangular ducts", _ductRatio, null);
+            Ui.AddRow(form, "Air density", _ductDensity, UnitConverter.Symbol(DensityUnit));
+            Ui.AddRow(form, "Air dynamic viscosity", _ductViscosity, "Pa\u00B7s");
+            Ui.AddRow(form, "Duct roughness", _ductRoughness, UnitConverter.Symbol(RoughnessUnit));
+            Ui.AddRow(form, _ductKeep);
+            Ui.AddRow(form, Ui.Note("Equal friction sizes every duct for the target pressure loss per metre; " +
+                "constant velocity sizes it for the target air speed. A round duct takes a diameter from the " +
+                "project's duct size table. A rectangular duct is built from two side lengths of the table with " +
+                "the chosen aspect ratio; when the table has no such size that meets the target, the nearest " +
+                "flatter size is used and the duct is marked."));
 
             return form;
         }
@@ -176,6 +220,41 @@ namespace MepResizer.Revit.UI
             foreach (string problem in _ruleSet.Validate())
                 problems.Add(problem);
 
+            // ---- ducts ----
+
+            DuctRules ducts = _ruleSet.Ducts;
+            if (ducts == null)
+            {
+                ducts = new DuctRules();
+                _ruleSet.Ducts = ducts;
+            }
+
+            ducts.Method = _ductMethod.SelectedIndex == 1
+                ? DuctSizingMethod.ConstantVelocity
+                : DuctSizingMethod.EqualFriction;
+            ducts.MaxAspectRatio = Math.Max(1, Math.Min(4, _ductRatio.SelectedIndex + 1));
+
+            if (TryRead(_ductDensity, "Air density", v => UnitConverter.DensityToSi(v, DensityUnit), out value, problems))
+                ducts.AirDensityKgPerM3 = value;
+
+            if (TryRead(_ductVelocity, "Target air velocity", v => UnitConverter.VelocityToSi(v, VelocityUnit), out value, problems))
+                ducts.TargetVelocityMps = value;
+
+            if (TryRead(_ductFriction, "Target pressure loss per metre",
+                v => UnitConverter.GradientToSi(v, DuctGradientUnit, ducts.AirDensityKgPerM3), out value, problems))
+                ducts.TargetFrictionPaPerM = value;
+
+            if (TryRead(_ductViscosity, "Air dynamic viscosity", v => v, out value, problems))
+                ducts.AirDynamicViscosityPaS = value;
+
+            if (TryRead(_ductRoughness, "Duct roughness", v => UnitConverter.RoughnessToMm(v, RoughnessUnit), out value, problems))
+                ducts.RoughnessMm = value;
+
+            ducts.KeepCompliantSizes = _ductKeep.IsChecked == true;
+
+            foreach (string problem in ducts.Validate())
+                problems.Add(problem);
+
             return problems;
         }
 
@@ -194,6 +273,8 @@ namespace MepResizer.Revit.UI
         private ViscosityUnit ViscosityUnit { get { return UnitConverter.DefaultViscosityUnit(_units); } }
 
         private RoughnessUnit RoughnessUnit { get { return UnitConverter.DefaultRoughnessUnit(_units); } }
+
+        private GradientUnit DuctGradientUnit { get { return UnitConverter.DefaultDuctGradientUnit(_units); } }
 
         // ---- helpers ------------------------------------------------------------------
 
@@ -244,6 +325,10 @@ namespace MepResizer.Revit.UI
             bool hazenWilliams = _friction.SelectedIndex != 1;
             _hazenC.IsEnabled = hazenWilliams;
             _roughness.IsEnabled = !hazenWilliams;
+
+            bool constantVelocity = _ductMethod.SelectedIndex == 1;
+            _ductVelocity.IsEnabled = constantVelocity;
+            _ductFriction.IsEnabled = !constantVelocity;
         }
     }
 }

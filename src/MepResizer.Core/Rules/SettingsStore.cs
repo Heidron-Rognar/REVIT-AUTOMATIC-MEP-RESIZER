@@ -96,7 +96,7 @@ namespace MepResizer.Core.Rules
 
         private static XElement WriteRuleSet(RuleSet set)
         {
-            return new XElement("RuleSet",
+            var element = new XElement("RuleSet",
                 new XAttribute("name", set.Name ?? string.Empty),
                 new XAttribute("maxVelocity", Number(set.MaxVelocity)),
                 new XAttribute("minVelocity", Number(set.MinVelocity)),
@@ -116,6 +116,22 @@ namespace MepResizer.Core.Rules
                 new XAttribute("systemFilter", set.SystemFilter ?? string.Empty),
                 new XAttribute("pipeTypeFilter", set.PipeTypeFilter ?? string.Empty),
                 new XAttribute("useFallbackSizeTable", set.UseFallbackSizeTable ? "true" : "false"));
+
+            if (set.Ducts != null) element.Add(WriteDucts(set.Ducts));
+            return element;
+        }
+
+        private static XElement WriteDucts(DuctRules ducts)
+        {
+            return new XElement("Ducts",
+                new XAttribute("method", ducts.Method.ToString()),
+                new XAttribute("targetVelocityMps", Number(ducts.TargetVelocityMps)),
+                new XAttribute("targetFrictionPaPerM", Number(ducts.TargetFrictionPaPerM)),
+                new XAttribute("maxAspectRatio", ducts.MaxAspectRatio),
+                new XAttribute("airDensityKgPerM3", Number(ducts.AirDensityKgPerM3)),
+                new XAttribute("airDynamicViscosityPaS", Number(ducts.AirDynamicViscosityPaS)),
+                new XAttribute("roughnessMm", Number(ducts.RoughnessMm)),
+                new XAttribute("keepCompliantSizes", ducts.KeepCompliantSizes ? "true" : "false"));
         }
 
         private static string Number(double value)
@@ -195,7 +211,24 @@ namespace MepResizer.Core.Rules
             set.SystemFilter = ReadString(element.Attribute("systemFilter"), string.Empty);
             set.PipeTypeFilter = ReadString(element.Attribute("pipeTypeFilter"), string.Empty);
             set.UseFallbackSizeTable = ReadBool(element.Attribute("useFallbackSizeTable"), true);
+
+            XElement ducts = element.Element("Ducts");
+            if (ducts != null) ReadDucts(ducts, set.Ducts);
             return set;
+        }
+
+        private static void ReadDucts(XElement element, DuctRules ducts)
+        {
+            if (ducts == null) return;
+
+            ducts.Method = ReadEnum(element.Attribute("method"), ducts.Method);
+            ducts.TargetVelocityMps = ReadDouble(element.Attribute("targetVelocityMps"), ducts.TargetVelocityMps);
+            ducts.TargetFrictionPaPerM = ReadDouble(element.Attribute("targetFrictionPaPerM"), ducts.TargetFrictionPaPerM);
+            ducts.MaxAspectRatio = ReadInt(element.Attribute("maxAspectRatio"), ducts.MaxAspectRatio);
+            ducts.AirDensityKgPerM3 = ReadDouble(element.Attribute("airDensityKgPerM3"), ducts.AirDensityKgPerM3);
+            ducts.AirDynamicViscosityPaS = ReadDouble(element.Attribute("airDynamicViscosityPaS"), ducts.AirDynamicViscosityPaS);
+            ducts.RoughnessMm = ReadDouble(element.Attribute("roughnessMm"), ducts.RoughnessMm);
+            ducts.KeepCompliantSizes = ReadBool(element.Attribute("keepCompliantSizes"), ducts.KeepCompliantSizes);
         }
 
         private static string ReadString(XAttribute attribute, string fallback)

@@ -27,7 +27,10 @@ namespace MepResizer.Core.Rules
         PascalsPerMeter = 0,
         MetersPer100M = 1,
         FeetPer100Ft = 2,
-        PsiPer100Ft = 3
+        PsiPer100Ft = 3,
+
+        /// <summary>Inches of water gauge per 100 ft, the usual imperial unit for duct friction.</summary>
+        InchesOfWaterPer100Ft = 4
     }
 
     public enum PressureUnit
@@ -35,7 +38,13 @@ namespace MepResizer.Core.Rules
         Kilopascals = 0,
         MetersOfWater = 1,
         FeetOfWater = 2,
-        Psi = 3
+        Psi = 3,
+
+        /// <summary>Pascals, the usual metric unit for duct pressure.</summary>
+        Pascals = 4,
+
+        /// <summary>Inches of water gauge, the usual imperial unit for duct pressure.</summary>
+        InchesOfWater = 5
     }
 
     public enum LengthUnit
@@ -84,6 +93,9 @@ namespace MepResizer.Core.Rules
         public const double Psi = 6894.757293168;
         public const double PoundsPerCubicFoot = 16.01846337396014;
         public const double Gravity = 9.80665;
+
+        /// <summary>One inch of water gauge at 4 degrees Celsius, in pascals.</summary>
+        public const double InchOfWater = 249.0889;
 
         // ---- flow -------------------------------------------------------------------
 
@@ -156,6 +168,8 @@ namespace MepResizer.Core.Rules
                     return value / 100.0 * densityKgPerM3 * Gravity;
                 case GradientUnit.PsiPer100Ft:
                     return value * Psi / (100.0 * Foot);
+                case GradientUnit.InchesOfWaterPer100Ft:
+                    return value * InchOfWater / (100.0 * Foot);
                 default:
                     throw new ArgumentOutOfRangeException(nameof(unit));
             }
@@ -172,6 +186,8 @@ namespace MepResizer.Core.Rules
                     return paPerM / (densityKgPerM3 * Gravity) * 100.0;
                 case GradientUnit.PsiPer100Ft:
                     return paPerM * (100.0 * Foot) / Psi;
+                case GradientUnit.InchesOfWaterPer100Ft:
+                    return paPerM * (100.0 * Foot) / InchOfWater;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(unit));
             }
@@ -190,6 +206,7 @@ namespace MepResizer.Core.Rules
                 case GradientUnit.MetersPer100M: return "m/100 m";
                 case GradientUnit.FeetPer100Ft: return "ft/100 ft";
                 case GradientUnit.PsiPer100Ft: return "psi/100 ft";
+                case GradientUnit.InchesOfWaterPer100Ft: return "in. w.g./100 ft";
                 default: return string.Empty;
             }
         }
@@ -204,6 +221,8 @@ namespace MepResizer.Core.Rules
                 case PressureUnit.MetersOfWater: return value * densityKgPerM3 * Gravity;
                 case PressureUnit.FeetOfWater: return value * Foot * densityKgPerM3 * Gravity;
                 case PressureUnit.Psi: return value * Psi;
+                case PressureUnit.Pascals: return value;
+                case PressureUnit.InchesOfWater: return value * InchOfWater;
                 default: throw new ArgumentOutOfRangeException(nameof(unit));
             }
         }
@@ -216,6 +235,8 @@ namespace MepResizer.Core.Rules
                 case PressureUnit.MetersOfWater: return pa / (densityKgPerM3 * Gravity);
                 case PressureUnit.FeetOfWater: return pa / (Foot * densityKgPerM3 * Gravity);
                 case PressureUnit.Psi: return pa / Psi;
+                case PressureUnit.Pascals: return pa;
+                case PressureUnit.InchesOfWater: return pa / InchOfWater;
                 default: throw new ArgumentOutOfRangeException(nameof(unit));
             }
         }
@@ -233,6 +254,8 @@ namespace MepResizer.Core.Rules
                 case PressureUnit.MetersOfWater: return "m H\u2082O";
                 case PressureUnit.FeetOfWater: return "ft H\u2082O";
                 case PressureUnit.Psi: return "psi";
+                case PressureUnit.Pascals: return "Pa";
+                case PressureUnit.InchesOfWater: return "in. w.g.";
                 default: return string.Empty;
             }
         }
@@ -363,6 +386,21 @@ namespace MepResizer.Core.Rules
         public static PressureUnit DefaultPressureUnit(UnitSystem system)
         {
             return system == UnitSystem.Imperial ? PressureUnit.Psi : PressureUnit.Kilopascals;
+        }
+
+        /// <summary>
+        /// Pressure unit for air: pascals or inches of water gauge. They do not depend on
+        /// the density of the fluid.
+        /// </summary>
+        public static PressureUnit DefaultDuctPressureUnit(UnitSystem system)
+        {
+            return system == UnitSystem.Imperial ? PressureUnit.InchesOfWater : PressureUnit.Pascals;
+        }
+
+        /// <summary>Friction unit for air: pascals per metre or inches of water gauge per 100 ft.</summary>
+        public static GradientUnit DefaultDuctGradientUnit(UnitSystem system)
+        {
+            return system == UnitSystem.Imperial ? GradientUnit.InchesOfWaterPer100Ft : GradientUnit.PascalsPerMeter;
         }
 
         public static LengthUnit DefaultLengthUnit(UnitSystem system)

@@ -1,23 +1,31 @@
+using MepResizer.Core.Network;
 using MepResizer.Core.Rules;
 using MepResizer.Core.Sizing;
 
 namespace MepResizer.Revit.UI
 {
     /// <summary>
-    /// One fitting or valve in the results grid, with its values formatted in the units the
-    /// user chose.
+    /// One fitting, valve, damper or air terminal in the results grid, with its values
+    /// formatted in the units the user chose.
     /// </summary>
     internal sealed class FittingRow
     {
         private readonly FittingResult _result;
         private readonly ResizerSettings _settings;
         private readonly double _fluidDensityKgPerM3;
+        private readonly bool _ducts;
 
         public FittingRow(FittingResult result, ResizerSettings settings, double fluidDensityKgPerM3)
+            : this(result, settings, fluidDensityKgPerM3, MepDomain.Piping)
+        {
+        }
+
+        public FittingRow(FittingResult result, ResizerSettings settings, double fluidDensityKgPerM3, MepDomain domain)
         {
             _result = result;
             _settings = settings;
             _fluidDensityKgPerM3 = fluidDensityKgPerM3;
+            _ducts = domain == MepDomain.Hvac;
         }
 
         public FittingResult Result
@@ -43,14 +51,26 @@ namespace MepResizer.Revit.UI
 
         public string System { get { return _result.SystemName; } }
 
+        /// <summary>Fitting, valve, damper or air terminal.</summary>
+        public string Kind { get { return CsvExporter.DescribeFittingKind(_result); } }
+
         public string CurrentSize
         {
-            get { return _result.HasCurrentSize ? FormatSize(_result.CurrentSizeM) : "-"; }
+            get
+            {
+                if (_result.CurrentDuctSize != null) return _result.CurrentDuctSize.Format(SizeUnit);
+                return _result.HasCurrentSize ? FormatSize(_result.CurrentSizeM) : "-";
+            }
         }
 
         public string NewSize
         {
-            get { return _result.Changed && _result.HasTargetSize ? FormatSize(_result.TargetSizeM) : "-"; }
+            get
+            {
+                if (!_result.Changed || !_result.HasTargetSize) return "-";
+                if (_result.TargetDuctSize != null) return _result.TargetDuctSize.Format(SizeUnit);
+                return FormatSize(_result.TargetSizeM);
+            }
         }
 
         public string NewType
@@ -85,7 +105,9 @@ namespace MepResizer.Revit.UI
             get
             {
                 if (!(_result.FlowM3s > 0.0)) return "-";
-                PressureUnit unit = UnitConverter.DefaultPressureUnit(_settings.UnitSystem);
+                PressureUnit unit = _ducts
+                    ? UnitConverter.DefaultDuctPressureUnit(_settings.UnitSystem)
+                    : UnitConverter.DefaultPressureUnit(_settings.UnitSystem);
                 return UnitConverter.FormatWithUnit(
                     UnitConverter.PressureFromSi(_result.LossPa, unit, _fluidDensityKgPerM3), 3, UnitConverter.Symbol(unit));
             }
@@ -106,9 +128,14 @@ namespace MepResizer.Revit.UI
             get { return _result.Notes; }
         }
 
+        private LengthUnit SizeUnit
+        {
+            get { return UnitConverter.DefaultLengthUnit(_settings.UnitSystem); }
+        }
+
         private string FormatSize(double meters)
         {
-            LengthUnit unit = UnitConverter.DefaultLengthUnit(_settings.UnitSystem);
+            LengthUnit unit = SizeUnit;
             return UnitConverter.FormatWithUnit(
                 UnitConverter.LengthFromSi(meters, unit), 1, UnitConverter.Symbol(unit));
         }
