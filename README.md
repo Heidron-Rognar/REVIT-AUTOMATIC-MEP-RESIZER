@@ -67,6 +67,12 @@ The updater installs from the GitHub releases, not from `main`. To publish a rel
 
 ## Using the add-in
 
+> **First time?** The add-in only reads and changes what is already modelled, so the equipment
+> family, the pipes or ducts, the size tables and the fittings have to be built a certain way.
+> [docs/MODEL-SETUP.md](docs/MODEL-SETUP.md) is the step-by-step guide: a custom equipment
+> family with the right connectors, a size table, one type per fitting size, and a ten-minute
+> smoke test on one pipe.
+
 ### 1. Rule Sets
 
 **MEP Resizer > Rule Sets** opens the editor. Rule sets are stored per user in `%APPDATA%\MepResizer\settings.xml`.
