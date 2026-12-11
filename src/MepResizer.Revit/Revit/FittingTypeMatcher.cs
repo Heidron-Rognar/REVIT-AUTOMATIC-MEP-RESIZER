@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Plumbing;
-using Autodesk.Revit.DB.Structure;
 using MepResizer.Core.Hydraulics;
 using MepResizer.Core.Network;
 using MepResizer.Core.Sizing;
@@ -49,19 +48,16 @@ namespace MepResizer.Revit
         };
 
         private readonly Document _doc;
-        private readonly Dictionary<ElementId, IList<FamilySymbol>> _symbolsByFamily =
-            new Dictionary<ElementId, IList<FamilySymbol>>();
+        private readonly FamilyTypeProber _prober;
 
         // Null means that the sizes of a family could not be read from the model.
         private readonly Dictionary<ElementId, IDictionary<ElementId, double>> _sizesByFamily =
             new Dictionary<ElementId, IDictionary<ElementId, double>>();
 
-        private bool _levelLoaded;
-        private Level _level;
-
         public FittingTypeMatcher(Document doc)
         {
             _doc = doc ?? throw new ArgumentNullException(nameof(doc));
+            _prober = new FamilyTypeProber(_doc, typeof(Pipe));
         }
 
         public FittingTypeProposal Propose(NetworkNode node, double targetSizeM)
@@ -110,9 +106,9 @@ namespace MepResizer.Revit
             if (_sizesByFamily.TryGetValue(family.Id, out sizes)) return sizes;
 
             sizes = null;
-            IList<FamilySymbol> symbols = GetSymbols(family);
+            IList<FamilySymbol> symbols = _prober.GetSymbols(family);
 
-            if (symbols.Count > 0 && symbols.Count <= MaxProbesPerFamily && CanProbe())
+            if (symbols.Count > 0 && symbols.Count <= MaxProbesPerFamily && _prober.CanProbe())
             {
                 try
                 {
@@ -141,18 +137,6 @@ namespace MepResizer.Revit
             return sizes;
         }
 
-        private bool CanProbe()
-        {
-            try
-            {
-                return !_doc.IsModifiable && !_doc.IsReadOnly && !_doc.IsFamilyDocument;
-            }
-            catch (Exception)
-            {
-                return false;
-            }
-        }
-
         /// <summary>
         /// Creates a temporary instance of a type, reads its connector size and removes it
         /// again. Returns zero when no instance could be created or the connectors differ.
@@ -171,7 +155,7 @@ namespace MepResizer.Revit
 
                     if (!symbol.IsActive) symbol.Activate();
 
-                    FamilyInstance probe = Create(symbol, instance);
+                    FamilyInstance probe = _prober.Create(symbol, instance);
                     if (probe != null)
                     {
                         _doc.Regenerate();
@@ -198,176 +182,6 @@ namespace MepResizer.Revit
             }
 
             return size;
-        }
-
-        private FamilyInstance Create(FamilySymbol symbol, FamilyInstance instance)
-        {
-            FamilyInstance probe = null;
-
-            try
-            {
-                probe = _doc.Create.NewFamilyInstance(XYZ.Zero, symbol, StructuralType.NonStructural);
-            }
-            catch (Exception)
-            {
-            }
-
-            if (probe == null)
-            {
-                Level level = GetLevel(instance);
-                if (level != null)
-                {
-                    try
-                    {
-                        probe = _doc.Create.NewFamilyInstance(XYZ.Zero, symbol, level, StructuralType.NonStructural);
-                    }
-                    catch (Exception)
-                    {
-                    }
-                }
-            }
-
-            if (probe == null)
-            {
-                Reference face;
-                XYZ point;
-                XYZ direction;
-                if (TryGetHostFace(instance, out face, out point, out direction))
-                {
-                    try
-                    {
-                        probe = _doc.Create.NewFamilyInstance(face, point, direction, symbol);
-                    }
-                    catch (Exception)
-                    {
-                    }
-                }
-            }
-
-            return probe;
-        }
-
-        private Level GetLevel(FamilyInstance instance)
-        {
-            if (_levelLoaded) return _level;
-            _levelLoaded = true;
-
-            try
-            {
-                _level = _doc.GetElement(instance.LevelId) as Level;
-                if (_level == null)
-                    _level = new FilteredElementCollector(_doc).OfClass(typeof(Level)).FirstElement() as Level;
-            }
-            catch (Exception)
-            {
-                _level = null;
-            }
-
-            return _level;
-        }
-
-        /// <summary>
-        /// A face a face-based family can be placed on: a face of a pipe connected to the
-        /// item, or of any pipe in the model.
-        /// </summary>
-        private bool TryGetHostFace(FamilyInstance instance, out Reference face, out XYZ point, out XYZ direction)
-        {
-            face = null;
-            point = null;
-            direction = null;
-
-            try
-            {
-                Element host = ConnectedPipe(instance);
-                if (host == null)
-                    host = new FilteredElementCollector(_doc).OfClass(typeof(Pipe)).FirstElement();
-                if (host == null) return false;
-
-                var options = new Options { ComputeReferences = true };
-                GeometryElement geometry = host.get_Geometry(options);
-                if (geometry == null) return false;
-
-                Face other = null;
-                UV otherPoint = null;
-
-                foreach (GeometryObject item in geometry)
-                {
-                    var solid = item as Solid;
-                    if (solid == null || solid.Faces.Size == 0) continue;
-
-                    foreach (Face candidate in solid.Faces)
-                    {
-                        if (candidate.Reference == null) continue;
-
-                        BoundingBoxUV box = candidate.GetBoundingBox();
-                        if (box == null) continue;
-
-                        UV middle = new UV((box.Min.U + box.Max.U) / 2.0, (box.Min.V + box.Max.V) / 2.0);
-
-                        if (candidate is PlanarFace)
-                        {
-                            if (SetFace(candidate, middle, out face, out point, out direction)) return true;
-                        }
-                        else if (other == null)
-                        {
-                            other = candidate;
-                            otherPoint = middle;
-                        }
-                    }
-                }
-
-                if (other != null) return SetFace(other, otherPoint, out face, out point, out direction);
-            }
-            catch (Exception)
-            {
-            }
-
-            face = null;
-            point = null;
-            direction = null;
-            return false;
-        }
-
-        private static bool SetFace(Face candidate, UV at, out Reference face, out XYZ point, out XYZ direction)
-        {
-            face = null;
-            point = null;
-            direction = null;
-
-            XYZ location = candidate.Evaluate(at);
-            XYZ normal = candidate.ComputeNormal(at);
-            if (location == null || normal == null) return false;
-
-            // The direction defines the rotation on the face and cannot be parallel to its normal.
-            XYZ vector = normal.CrossProduct(XYZ.BasisZ);
-            if (vector.GetLength() < 1e-6) vector = XYZ.BasisX;
-
-            face = candidate.Reference;
-            point = location;
-            direction = vector;
-            return true;
-        }
-
-        private static Element ConnectedPipe(FamilyInstance instance)
-        {
-            MEPModel model = instance.MEPModel;
-            if (model == null || model.ConnectorManager == null) return null;
-
-            foreach (Connector connector in model.ConnectorManager.Connectors)
-            {
-                if (connector == null || connector.Domain != Domain.DomainPiping) continue;
-
-                ConnectorSet linked = connector.AllRefs;
-                if (linked == null) continue;
-
-                foreach (Connector other in linked)
-                {
-                    if (other == null) continue;
-                    if (other.Owner is MEPCurve) return other.Owner;
-                }
-            }
-
-            return null;
         }
 
         private FamilySymbol Best(IDictionary<ElementId, double> sizes, FamilySymbol current, double targetSizeM)
@@ -409,7 +223,7 @@ namespace MepResizer.Revit
             double bestDifference = double.MaxValue;
             bool bestIsDiameter = false;
 
-            foreach (FamilySymbol symbol in GetSymbols(family))
+            foreach (FamilySymbol symbol in _prober.GetSymbols(family))
             {
                 if (symbol.Id == current.Id) continue;
 
@@ -442,7 +256,7 @@ namespace MepResizer.Revit
                 return currentSizeM / number < 0.005 ? (double?)0.001 : 0.0254;
 
             double largest = 0.0;
-            foreach (FamilySymbol symbol in GetSymbols(family))
+            foreach (FamilySymbol symbol in _prober.GetSymbols(family))
             {
                 if (PipeSizeText.TryParseBareNumber(symbol.Name, out number) && number > largest) largest = number;
             }
@@ -552,26 +366,6 @@ namespace MepResizer.Revit
         }
 
         // ---- types of a family ----------------------------------------------------------
-
-        private IList<FamilySymbol> GetSymbols(Family family)
-        {
-            IList<FamilySymbol> symbols;
-            if (_symbolsByFamily.TryGetValue(family.Id, out symbols)) return symbols;
-
-            symbols = new List<FamilySymbol>();
-            IList<Element> elements = new FilteredElementCollector(_doc)
-                .WherePasses(new FamilySymbolFilter(family.Id))
-                .ToElements();
-
-            foreach (Element element in elements)
-            {
-                var symbol = element as FamilySymbol;
-                if (symbol != null) symbols.Add(symbol);
-            }
-
-            _symbolsByFamily[family.Id] = symbols;
-            return symbols;
-        }
 
         private FittingTypeProposal Proposal(FamilySymbol symbol, NetworkNode node, bool sizeVerified)
         {

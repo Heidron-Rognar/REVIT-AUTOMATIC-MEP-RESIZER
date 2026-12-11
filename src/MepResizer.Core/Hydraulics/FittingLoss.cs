@@ -127,8 +127,22 @@ namespace MepResizer.Core.Hydraulics
             double innerDiameterM,
             double densityKgPerM3)
         {
+            return CalculateAtVelocity(family, typical, flowM3s,
+                HydraulicCalculator.Velocity(flowM3s, innerDiameterM), densityKgPerM3);
+        }
+
+        /// <summary>
+        /// Calculates the loss of one fitting, valve, damper or air terminal at a known
+        /// mean velocity (used for ducts, whose velocity follows from the cross-section).
+        /// </summary>
+        public static FittingLoss CalculateAtVelocity(
+            FittingLossData family,
+            FittingLossData typical,
+            double flowM3s,
+            double velocity,
+            double densityKgPerM3)
+        {
             var result = new FittingLoss { Label = string.Empty };
-            double velocity = HydraulicCalculator.Velocity(flowM3s, innerDiameterM);
             result.Velocity = velocity;
 
             if (family != null)
@@ -174,9 +188,9 @@ namespace MepResizer.Core.Hydraulics
     }
 
     /// <summary>
-    /// Typical loss coefficients (K) for common fittings and valves, fully open. They are
-    /// used when the family carries no loss data of its own. The names are matched in
-    /// English, on the family name and the type name.
+    /// Typical loss coefficients (K) for common fittings, valves and dampers, fully open.
+    /// They are used when the family carries no loss data of its own. The names are matched
+    /// in English, on the family name and the type name.
     /// </summary>
     public static class TypicalFittingLosses
     {
@@ -204,7 +218,13 @@ namespace MepResizer.Core.Hydraulics
             EntryOf(0.50, "reducer", "reducer"),
             EntryOf(0.08, "union", "union"),
             EntryOf(0.08, "coupling", "coupling"),
-            EntryOf(0.06, "flange pair", "flange")
+            EntryOf(0.06, "flange pair", "flange"),
+
+            // Duct items. They come last so that the pipe entries are matched first.
+            EntryOf(0.20, "damper, fully open", "damper"),
+            EntryOf(0.50, "transition", "transition"),
+            EntryOf(3.00, "silencer (varies widely; set the loss in the family when known)", "silencer"),
+            EntryOf(3.00, "sound attenuator (varies widely; set the loss in the family when known)", "attenuator")
         };
 
         /// <summary>

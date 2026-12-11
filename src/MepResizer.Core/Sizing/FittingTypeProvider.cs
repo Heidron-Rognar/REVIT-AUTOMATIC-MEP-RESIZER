@@ -34,4 +34,18 @@ namespace MepResizer.Core.Sizing
         /// </summary>
         FittingTypeProposal Propose(NetworkNode node, double targetSizeM);
     }
+
+    /// <summary>
+    /// Finds the type a duct fitting, damper or air terminal must switch to when the ducts
+    /// around it change size. Implemented by the model layer; the engine works without one
+    /// and then only reports that the item needs a new size.
+    /// </summary>
+    public interface IDuctFittingTypeProvider
+    {
+        /// <summary>
+        /// Returns the type of the same family whose connectors have
+        /// <paramref name="targetSize"/>, or null when the family has none.
+        /// </summary>
+        FittingTypeProposal ProposeDuct(NetworkNode node, DuctSize targetSize);
+    }
 }

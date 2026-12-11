@@ -71,6 +71,68 @@ namespace MepResizer.Core.Tests
             return node;
         }
 
+        /// <summary>
+        /// A duct with its current size and the size table of its shape.
+        /// </summary>
+        public NetworkNode Duct(
+            string key,
+            double lengthM,
+            DuctSize current = null,
+            DuctSizeCatalog catalog = null,
+            string ductType = "Galvanized Steel",
+            string system = "Supply Air",
+            bool resizable = true)
+        {
+            int index = Graph.AddNode(NodeKind.Pipe, key, key);
+            NetworkNode node = Graph.Nodes[index];
+            node.LengthM = lengthM;
+            node.CurrentDuctSize = current;
+            node.DuctSizes = catalog;
+            node.PipeTypeName = ductType;
+            node.SystemName = system;
+            node.IsResizable = resizable;
+            node.AddPort(PortDirection.In, false);
+            node.AddPort(PortDirection.Out, false);
+            return node;
+        }
+
+        /// <summary>A duct fitting, damper or air terminal.</summary>
+        public NetworkNode DuctItem(
+            string key,
+            int ports = 2,
+            string family = null,
+            DuctSize size = null,
+            FittingLossData loss = null,
+            bool accessory = false,
+            bool airTerminal = false)
+        {
+            int index = Graph.AddNode(NodeKind.PassThrough, key, key);
+            NetworkNode node = Graph.Nodes[index];
+            node.FamilyName = family ?? key;
+            node.CurrentDuctSize = size;
+            node.Loss = loss;
+            node.IsAccessory = accessory;
+            node.IsAirTerminal = airTerminal;
+            for (int i = 0; i < ports; i++) node.AddPort(PortDirection.Bidirectional, false);
+            return node;
+        }
+
+        /// <summary>A round duct size table with the given diameters in millimetres.</summary>
+        public static DuctSizeCatalog RoundSizes(params double[] diametersMm)
+        {
+            var catalog = new DuctSizeCatalog(DuctShape.Round, "Duct size table");
+            foreach (double diameter in diametersMm) catalog.Add(diameter / 1000.0, true);
+            return catalog;
+        }
+
+        /// <summary>A rectangular duct size table with the given side lengths in millimetres.</summary>
+        public static DuctSizeCatalog RectangularSizes(params double[] sidesMm)
+        {
+            var catalog = new DuctSizeCatalog(DuctShape.Rectangular, "Duct size table");
+            foreach (double side in sidesMm) catalog.Add(side / 1000.0, true);
+            return catalog;
+        }
+
         public NetworkNode Equipment(string key)
         {
             int index = Graph.AddNode(NodeKind.Equipment, key, key);

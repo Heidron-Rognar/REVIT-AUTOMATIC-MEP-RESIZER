@@ -4,15 +4,22 @@ using MepResizer.Core.Hydraulics;
 
 namespace MepResizer.Core.Network
 {
+    /// <summary>The part of an MEP system a network belongs to.</summary>
+    public enum MepDomain
+    {
+        Piping = 0,
+        Hvac = 1
+    }
+
     public enum NodeKind
     {
         /// <summary>The equipment the sizing starts from.</summary>
         Root = 0,
 
-        /// <summary>A pipe (or flex pipe) that can be sized.</summary>
+        /// <summary>A pipe or duct (or a flexible one) that can be sized.</summary>
         Pipe = 1,
 
-        /// <summary>A fitting or inline accessory: flow passes straight through.</summary>
+        /// <summary>A fitting, inline accessory or air terminal: flow passes straight through.</summary>
         PassThrough = 2,
 
         /// <summary>Any other piece of equipment: the run ends there.</summary>
@@ -29,10 +36,13 @@ namespace MepResizer.Core.Network
 
     public enum TerminalKind
     {
-        /// <summary>Another piece of equipment, which may or may not expose a flow value.</summary>
+        /// <summary>
+        /// Another piece of equipment, or an air terminal, which may or may not expose a
+        /// flow value.
+        /// </summary>
         Equipment = 0,
 
-        /// <summary>An unconnected end of a pipe, fitting or accessory.</summary>
+        /// <summary>An unconnected end of a pipe, duct, fitting or accessory.</summary>
         DeadEnd = 1
     }
 
@@ -78,10 +88,22 @@ namespace MepResizer.Core.Network
         /// <summary>Sizes that may be selected for this pipe; null or empty when none are known.</summary>
         public IList<PipeSize> CandidateSizes { get; set; }
 
+        /// <summary>
+        /// Current size of a duct, or of a duct fitting, damper or air terminal, read from
+        /// the model. Null for pipes and for items whose connectors do not share one size.
+        /// </summary>
+        public DuctSize CurrentDuctSize { get; set; }
+
+        /// <summary>Standard sizes of the shape of this duct; null for pipes.</summary>
+        public DuctSizeCatalog DuctSizes { get; set; }
+
+        /// <summary>True for an air terminal: it ends the run but is resized like a fitting.</summary>
+        public bool IsAirTerminal { get; set; }
+
         /// <summary>Family name of a fitting, accessory or piece of equipment (empty for pipes).</summary>
         public string FamilyName { get; set; }
 
-        /// <summary>True for pipe accessories such as valves; false for fittings.</summary>
+        /// <summary>True for inline accessories such as valves and dampers; false for fittings.</summary>
         public bool IsAccessory { get; set; }
 
         /// <summary>

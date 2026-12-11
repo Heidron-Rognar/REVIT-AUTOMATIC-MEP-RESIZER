@@ -7,7 +7,7 @@
     <RootNamespace>MepResizer.Revit</RootNamespace>
     <AssemblyName>MepResizer.Revit</AssemblyName>
     <Version>1.0.0</Version>
-    <Description>Sizes the pipes connected to a piece of equipment from its design flow.</Description>
+    <Description>Sizes the pipes and ducts connected to a piece of equipment from its design flow.</Description>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <DebugType>portable</DebugType>
   </PropertyGroup>

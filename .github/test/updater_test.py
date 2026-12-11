@@ -120,7 +120,7 @@ def installed_version(revit):
 def expect_installed(revit, version):
     folder = ADDINS / revit
     for name in ('MepResizer.addin', 'MepResizer.Revit.dll', 'MepResizer.Core.dll',
-                 'Resources/SizePipes32.png', 'Resources/RuleSets32.png'):
+                 'Resources/SizePipes32.png', 'Resources/SizeDucts32.png', 'Resources/RuleSets32.png'):
         if not (folder / name).exists():
             fail(f'Revit {revit}: {name} was not installed')
     if installed_version(revit) != version:

@@ -22,7 +22,7 @@ namespace MepResizer.Core.Sizing
         /// <summary>Even the largest available size exceeds a maximum limit.</summary>
         LimitsExceeded = 8,
 
-        /// <summary>No size table is available for this pipe.</summary>
+        /// <summary>No size table is available for this pipe or duct.</summary>
         NoSizeTable = 16,
 
         /// <summary>The rule set's filters exclude this pipe.</summary>
@@ -41,7 +41,13 @@ namespace MepResizer.Core.Sizing
         UpsizedForTotalHeadLoss = 512,
 
         /// <summary>The inner diameter of the existing pipe was not known and was approximated by its nominal size.</summary>
-        ExistingSizeApproximate = 1024
+        ExistingSizeApproximate = 1024,
+
+        /// <summary>
+        /// No size with the requested aspect ratio meets the target for this duct; the
+        /// nearest flatter size, or the nearest size when nothing flatter exists, was used.
+        /// </summary>
+        AspectRatioAdjusted = 2048
     }
 
     /// <summary>Sizing outcome for one pipe.</summary>
@@ -81,9 +87,21 @@ namespace MepResizer.Core.Sizing
         /// <summary>Pressure drop over the existing pipe at the design flow, Pa.</summary>
         public double CurrentHeadLossPa { get; internal set; }
 
+        /// <summary>Current size of a duct; null for a pipe.</summary>
+        public DuctSize CurrentDuctSize { get; internal set; }
+
         public bool HasNewSize { get; internal set; }
         public double NewNominalM { get; internal set; }
         public double NewInnerM { get; internal set; }
+
+        /// <summary>Selected size of a duct; null for a pipe.</summary>
+        public DuctSize NewDuctSize { get; internal set; }
+
+        /// <summary>True when this result belongs to a duct rather than a pipe.</summary>
+        public bool IsDuct
+        {
+            get { return CurrentDuctSize != null || NewDuctSize != null; }
+        }
 
         /// <summary>Mean velocity at the selected size, m/s.</summary>
         public double Velocity { get; internal set; }
@@ -101,12 +119,17 @@ namespace MepResizer.Core.Sizing
         /// <summary>Set by the user interface: apply this result to the model.</summary>
         public bool Apply { get; set; }
 
-        /// <summary>True when the selected nominal size differs from the current one.</summary>
+        /// <summary>True when the selected size differs from the current one.</summary>
         public bool Changed
         {
             get
             {
-                return HasNewSize && HasCurrentSize && Math.Abs(NewNominalM - CurrentNominalM) > 1e-6;
+                if (!HasNewSize) return false;
+
+                if (IsDuct)
+                    return NewDuctSize != null && (CurrentDuctSize == null || !NewDuctSize.IsSameSize(CurrentDuctSize));
+
+                return HasCurrentSize && Math.Abs(NewNominalM - CurrentNominalM) > 1e-6;
             }
         }
 
@@ -176,8 +199,11 @@ namespace MepResizer.Core.Sizing
         public string FamilyName { get; internal set; }
         public string SystemName { get; internal set; }
 
-        /// <summary>True for pipe accessories such as valves; false for fittings.</summary>
+        /// <summary>True for inline accessories such as valves and dampers; false for fittings.</summary>
         public bool IsAccessory { get; internal set; }
+
+        /// <summary>True for an air terminal at the end of a duct run.</summary>
+        public bool IsAirTerminal { get; internal set; }
 
         /// <summary>Design flow through the item in m3/s (the largest flow of the pipes it connects).</summary>
         public double FlowM3s { get; internal set; }
@@ -194,6 +220,12 @@ namespace MepResizer.Core.Sizing
 
         /// <summary>Size the item must have to match the pipes, in metres.</summary>
         public double TargetSizeM { get; internal set; }
+
+        /// <summary>Current size of a duct fitting, damper or air terminal; null for a pipe item.</summary>
+        public DuctSize CurrentDuctSize { get; internal set; }
+
+        /// <summary>Size a duct fitting, damper or air terminal must have to match its ducts.</summary>
+        public DuctSize TargetDuctSize { get; internal set; }
 
         /// <summary>Identifier of the type the item will be switched to.</summary>
         public string NewTypeKey { get; internal set; }
@@ -218,7 +250,7 @@ namespace MepResizer.Core.Sizing
         public FittingStatus Status { get; internal set; }
         public string Notes { get; internal set; }
 
-        /// <summary>Keys of the pipes the item sits between, through a chain of fittings when needed.</summary>
+        /// <summary>Keys of the pipes or ducts the item sits between, through a chain of fittings when needed.</summary>
         public IList<string> PipeKeys { get; internal set; }
 
         /// <summary>Set by the user interface: apply this result to the model.</summary>
@@ -261,6 +293,10 @@ namespace MepResizer.Core.Sizing
         public string Key { get; internal set; }
         public string Name { get; internal set; }
         public double SizeM { get; internal set; }
+
+        /// <summary>Size of a duct item; null for a pipe item.</summary>
+        public DuctSize DuctSize { get; internal set; }
+
         public double LengthM { get; internal set; }
         public double FlowM3s { get; internal set; }
         public double Velocity { get; internal set; }
@@ -407,7 +443,7 @@ namespace MepResizer.Core.Sizing
             if (fittingDuplicates > 0)
             {
                 merged.Warnings.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                    "{0} fitting(s) or valve(s) are connected to more than one of the selected equipment items; the larger design flow was used.",
+                    "{0} fitting(s), valve(s) or air terminal(s) are connected to more than one of the selected equipment items; the larger design flow was used.",
                     fittingDuplicates));
             }
 

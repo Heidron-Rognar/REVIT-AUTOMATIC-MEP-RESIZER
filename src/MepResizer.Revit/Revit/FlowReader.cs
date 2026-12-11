@@ -1,5 +1,6 @@
 using System;
 using Autodesk.Revit.DB;
+using MepResizer.Core.Hydraulics;
 using MepResizer.Core.Rules;
 
 namespace MepResizer.Revit
@@ -27,6 +28,15 @@ namespace MepResizer.Revit
     internal static class FlowReader
     {
         public static FlowReading Read(Element element, ResizerSettings settings, Document doc)
+        {
+            return Read(element, settings, doc, Domain.DomainPiping);
+        }
+
+        /// <summary>
+        /// Reads the design flow of a piece of equipment or an air terminal in the given
+        /// discipline (piping or HVAC).
+        /// </summary>
+        public static FlowReading Read(Element element, ResizerSettings settings, Document doc, Domain domain)
         {
             if (element == null) throw new ArgumentNullException(nameof(element));
             if (settings == null) throw new ArgumentNullException(nameof(settings));
@@ -59,7 +69,7 @@ namespace MepResizer.Revit
             {
                 foreach (Connector connector in manager.Connectors)
                 {
-                    if (connector == null || connector.Domain != Domain.DomainPiping) continue;
+                    if (connector == null || connector.Domain != domain) continue;
                     if (!connector.IsConnected) continue;
 
                     double flow = Math.Abs(connector.Flow);
@@ -214,7 +224,7 @@ namespace MepResizer.Revit
             Definition definition = parameter.Definition;
             if (definition == null) return false;
             ForgeTypeId dataType = definition.GetDataType();
-            return dataType != null && dataType.Equals(SpecTypeId.Flow);
+            return dataType != null && (dataType.Equals(SpecTypeId.Flow) || dataType.Equals(SpecTypeId.AirFlow));
         }
     }
 
@@ -228,6 +238,12 @@ namespace MepResizer.Revit
 
             var flexPipe = element as Autodesk.Revit.DB.Plumbing.FlexPipe;
             if (flexPipe != null) return flexPipe.ConnectorManager;
+
+            var duct = element as Autodesk.Revit.DB.Mechanical.Duct;
+            if (duct != null) return duct.ConnectorManager;
+
+            var flexDuct = element as Autodesk.Revit.DB.Mechanical.FlexDuct;
+            if (flexDuct != null) return flexDuct.ConnectorManager;
 
             var instance = element as FamilyInstance;
             if (instance != null && instance.MEPModel != null) return instance.MEPModel.ConnectorManager;
@@ -270,6 +286,70 @@ namespace MepResizer.Revit
             }
 
             return size;
+        }
+
+        /// <summary>
+        /// Size of an element's HVAC connectors: the diameter when every connector is round
+        /// and of the same size, the width and height when every connector is rectangular
+        /// or oval and of the same size. Null when the element has no HVAC connector, a
+        /// connector of another shape, or connectors of different sizes (a transition).
+        /// </summary>
+        public static DuctSize GetDuctSize(Element element)
+        {
+            ConnectorManager manager = GetConnectorManager(element);
+            if (manager == null) return null;
+
+            DuctSize size = null;
+
+            foreach (Connector connector in manager.Connectors)
+            {
+                if (connector == null || connector.Domain != Domain.DomainHvac) continue;
+                if (connector.ConnectorType == ConnectorType.Logical) continue;
+
+                DuctSize current = SizeOf(connector);
+                if (current == null) return null;
+
+                if (size == null) size = current;
+                else if (!size.IsSameSize(current)) return null;
+            }
+
+            return size;
+        }
+
+        private static DuctSize SizeOf(Connector connector)
+        {
+            try
+            {
+                switch (connector.Shape)
+                {
+                    case ConnectorProfileType.Round:
+                    {
+                        double diameter = RevitUnits.ToMeters(connector.Radius * 2.0);
+                        return diameter > 0.0 ? DuctSize.Round(diameter) : null;
+                    }
+
+                    case ConnectorProfileType.Rectangular:
+                    {
+                        double width = RevitUnits.ToMeters(connector.Width);
+                        double height = RevitUnits.ToMeters(connector.Height);
+                        return width > 0.0 && height > 0.0 ? DuctSize.Rectangular(width, height) : null;
+                    }
+
+                    case ConnectorProfileType.Oval:
+                    {
+                        double width = RevitUnits.ToMeters(connector.Width);
+                        double height = RevitUnits.ToMeters(connector.Height);
+                        return width > 0.0 && height > 0.0 ? DuctSize.Oval(width, height) : null;
+                    }
+
+                    default:
+                        return null;
+                }
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
     }
 }

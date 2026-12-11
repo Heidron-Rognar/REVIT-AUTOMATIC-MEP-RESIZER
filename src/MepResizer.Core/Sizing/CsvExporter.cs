@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using MepResizer.Core.Hydraulics;
 using MepResizer.Core.Network;
 
 namespace MepResizer.Core.Sizing
@@ -28,7 +29,10 @@ namespace MepResizer.Core.Sizing
             "Head loss (Pa)",
             "Status",
             "Notes",
-            "Apply"
+            "Apply",
+            "Shape",
+            "Current duct size",
+            "New duct size"
         };
 
         private static readonly string[] FittingHeader =
@@ -47,7 +51,9 @@ namespace MepResizer.Core.Sizing
             "Loss (Pa)",
             "Status",
             "Notes",
-            "Apply"
+            "Apply",
+            "Current duct size",
+            "New duct size"
         };
 
         public static void Write(SizingReport report, TextWriter writer)
@@ -77,7 +83,10 @@ namespace MepResizer.Core.Sizing
                     pipe.HasNewSize ? Number(pipe.HeadLossPa, "0.##") : string.Empty,
                     DescribeStatus(pipe.Status),
                     pipe.Notes,
-                    pipe.Apply ? "Yes" : "No"
+                    pipe.Apply ? "Yes" : "No",
+                    pipe.IsDuct ? pipe.CurrentDuctSize != null ? pipe.CurrentDuctSize.Shape.ToString() : string.Empty : string.Empty,
+                    DuctText(pipe.CurrentDuctSize),
+                    DuctText(pipe.NewDuctSize)
                 };
 
                 WriteRow(writer, fields);
@@ -95,7 +104,7 @@ namespace MepResizer.Core.Sizing
                         fitting.FamilyName,
                         fitting.Name,
                         fitting.SystemName,
-                        fitting.IsAccessory ? "Valve" : "Fitting",
+                        DescribeFittingKind(fitting),
                         Number(fitting.FlowM3s * 1000.0, "0.###"),
                         Number(fitting.Velocity, "0.###"),
                         fitting.HasCurrentSize ? Number(fitting.CurrentSizeM * 1000.0, "0.##") : string.Empty,
@@ -105,7 +114,9 @@ namespace MepResizer.Core.Sizing
                         Number(fitting.LossPa, "0.##"),
                         DescribeFittingStatus(fitting.Status),
                         fitting.Notes,
-                        fitting.Apply ? "Yes" : "No"
+                        fitting.Apply ? "Yes" : "No",
+                        DuctText(fitting.CurrentDuctSize),
+                        DuctText(fitting.HasTargetSize ? fitting.TargetDuctSize : null)
                     });
                 }
             }
@@ -135,7 +146,7 @@ namespace MepResizer.Core.Sizing
                 writer.WriteLine();
                 WriteRow(writer, new[]
                 {
-                    "Run to", "Item", "Kind", "Size (mm)", "Length (m)", "Flow (L/s)", "Velocity (m/s)", "Loss (Pa)", "Detail"
+                    "Run to", "Item", "Kind", "Size (mm)", "Length (m)", "Flow (L/s)", "Velocity (m/s)", "Loss (Pa)", "Detail", "Duct size"
                 });
                 foreach (PathResult path in report.Paths)
                 {
@@ -151,7 +162,8 @@ namespace MepResizer.Core.Sizing
                             item.Kind == PathItemKind.Allowance ? string.Empty : Number(item.FlowM3s * 1000.0, "0.###"),
                             item.Kind == PathItemKind.Allowance ? string.Empty : Number(item.Velocity, "0.###"),
                             Number(item.LossPa, "0.##"),
-                            item.Detail ?? string.Empty
+                            item.Detail ?? string.Empty,
+                            DuctText(item.DuctSize)
                         });
                     }
                 }
@@ -191,7 +203,22 @@ namespace MepResizer.Core.Sizing
             if ((status & SizingStatus.NotResizable) != 0) parts.Add("Recommendation only");
             if ((status & SizingStatus.UpsizedForTotalHeadLoss) != 0) parts.Add("Increased for total head loss");
             if ((status & SizingStatus.ExistingSizeApproximate) != 0) parts.Add("Existing inner diameter approximate");
+            if ((status & SizingStatus.AspectRatioAdjusted) != 0) parts.Add("Aspect ratio adjusted");
             return string.Join("; ", parts.ToArray());
+        }
+
+        /// <summary>What an item of a run is called in the report.</summary>
+        public static string DescribeFittingKind(FittingResult fitting)
+        {
+            if (fitting == null) return string.Empty;
+            if (fitting.IsAirTerminal) return "Air terminal";
+            if (!fitting.IsAccessory) return "Fitting";
+            return fitting.CurrentDuctSize != null || fitting.TargetDuctSize != null ? "Damper" : "Valve";
+        }
+
+        private static string DuctText(DuctSize size)
+        {
+            return size == null ? string.Empty : size.ToString();
         }
 
         public static string DescribeFittingStatus(FittingStatus status)

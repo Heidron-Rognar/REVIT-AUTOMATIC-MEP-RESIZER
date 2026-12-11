@@ -75,6 +75,29 @@ namespace MepResizer.Core.Tests
         }
 
         [Test]
+        public void DuctPressureAndFrictionUnits()
+        {
+            Assert.Equal(1.0, UnitConverter.PressureToSi(1.0, PressureUnit.Pascals, 1.204), 1e-12);
+            Assert.Equal(249.0889, UnitConverter.PressureToSi(1.0, PressureUnit.InchesOfWater, 1.204), 1e-12);
+            Assert.Equal(1.0, UnitConverter.PressureFromSi(249.0889, PressureUnit.InchesOfWater, 1.204), 1e-12);
+
+            // 0.1 in. w.g. per 100 ft is about 0.82 Pa/m.
+            double paPerM = UnitConverter.GradientToSi(0.1, GradientUnit.InchesOfWaterPer100Ft, 1.204);
+            Assert.Equal(0.1 * 249.0889 / 30.48, paPerM, 1e-12);
+            Assert.Equal(0.817, paPerM, 1e-3);
+            Assert.Equal(0.1, UnitConverter.GradientFromSi(paPerM, GradientUnit.InchesOfWaterPer100Ft, 1.204), 1e-12);
+
+            Assert.Equal("Pa", UnitConverter.Symbol(PressureUnit.Pascals));
+            Assert.Equal("in. w.g.", UnitConverter.Symbol(PressureUnit.InchesOfWater));
+            Assert.Equal("in. w.g./100 ft", UnitConverter.Symbol(GradientUnit.InchesOfWaterPer100Ft));
+
+            Assert.Same(PressureUnit.Pascals, UnitConverter.DefaultDuctPressureUnit(UnitSystem.SI));
+            Assert.Same(PressureUnit.InchesOfWater, UnitConverter.DefaultDuctPressureUnit(UnitSystem.Imperial));
+            Assert.Same(GradientUnit.PascalsPerMeter, UnitConverter.DefaultDuctGradientUnit(UnitSystem.SI));
+            Assert.Same(GradientUnit.InchesOfWaterPer100Ft, UnitConverter.DefaultDuctGradientUnit(UnitSystem.Imperial));
+        }
+
+        [Test]
         public void LengthConversions()
         {
             Assert.Equal(0.001, UnitConverter.LengthToSi(1.0, LengthUnit.Millimeters), 1e-12);

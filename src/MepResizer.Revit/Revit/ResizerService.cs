@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Autodesk.Revit.DB;
+using MepResizer.Core.Hydraulics;
 using MepResizer.Core.Network;
 using MepResizer.Core.Rules;
 using MepResizer.Core.Sizing;
@@ -77,18 +78,27 @@ namespace MepResizer.Revit
     }
 
     /// <summary>
-    /// Connects the Revit model with the sizing engine: reads the pipework around the
-    /// selected equipment, sizes it and writes the results back.
+    /// Connects the Revit model with the sizing engine: reads the pipework or ductwork
+    /// around the selected equipment, sizes it and writes the results back.
     /// </summary>
     public sealed class ResizerService
     {
         private readonly Document _doc;
         private readonly ResizerSettings _settings;
+        private readonly MepDomain _domain;
+        private readonly Domain _revitDomain;
 
         public ResizerService(Document doc, ResizerSettings settings)
+            : this(doc, settings, MepDomain.Piping)
+        {
+        }
+
+        public ResizerService(Document doc, ResizerSettings settings, MepDomain domain)
         {
             _doc = doc ?? throw new ArgumentNullException(nameof(doc));
             _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+            _domain = domain;
+            _revitDomain = domain == MepDomain.Hvac ? Domain.DomainHvac : Domain.DomainPiping;
         }
 
         public ResizerSettings Settings
@@ -96,11 +106,22 @@ namespace MepResizer.Revit
             get { return _settings; }
         }
 
+        /// <summary>Whether this service sizes pipes or ducts.</summary>
+        public MepDomain Discipline
+        {
+            get { return _domain; }
+        }
+
+        private bool IsHvac
+        {
+            get { return _domain == MepDomain.Hvac; }
+        }
+
         public EquipmentItem Describe(Element equipment)
         {
             if (equipment == null) throw new ArgumentNullException(nameof(equipment));
 
-            FlowReading reading = FlowReader.Read(equipment, _settings, _doc);
+            FlowReading reading = FlowReader.Read(equipment, _settings, _doc, _revitDomain);
 
             string typeName = string.Empty;
             Element type = _doc.GetElement(equipment.GetTypeId());
@@ -111,12 +132,13 @@ namespace MepResizer.Revit
                 ElementHelper.Describe(equipment),
                 typeName,
                 reading,
-                ElementHelper.CountConnectedPipes(equipment));
+                ElementHelper.CountConnectedCurves(equipment, _revitDomain));
         }
 
         /// <summary>
-        /// Sizes the pipework of every equipment item with a flow. The reports are combined
-        /// into one; a pipe reached from two equipment items keeps the larger design flow.
+        /// Sizes the pipework or ductwork of every equipment item with a flow. The reports
+        /// are combined into one; a pipe or duct reached from two equipment items keeps the
+        /// larger design flow.
         /// </summary>
         public SizingReport Analyze(IList<EquipmentItem> items, RuleSet rules)
         {
@@ -126,6 +148,8 @@ namespace MepResizer.Revit
             var reports = new List<SizingReport>();
             var notes = new List<string>();
             var typeMatcher = new FittingTypeMatcher(_doc);
+            var ductTypeMatcher = new DuctFittingTypeMatcher(_doc);
+            string work = IsHvac ? "ductwork" : "pipework";
 
             foreach (EquipmentItem item in items)
             {
@@ -133,23 +157,25 @@ namespace MepResizer.Revit
 
                 if (!(item.FlowM3s > 0.0))
                 {
-                    notes.Add(item.Name + ": no flow was entered, so its pipework was not sized.");
+                    notes.Add(item.Name + ": no flow was entered, so its " + work + " was not sized.");
                     continue;
                 }
 
-                var builder = new NetworkBuilder(_doc, _settings);
+                var builder = new NetworkBuilder(_doc, _settings, _revitDomain);
                 NetworkGraph graph = builder.Build(item.Element);
 
                 if (graph.Nodes.Count <= 1)
                 {
-                    notes.Add(item.Name + ": no connected pipework was found.");
+                    notes.Add(item.Name + ": no connected " + work + " was found.");
                     continue;
                 }
 
                 if (builder.Truncated)
-                    notes.Add(item.Name + ": the connected pipework is very large; only the first part was analysed.");
+                    notes.Add(item.Name + ": the connected " + work + " is very large; only the first part was analysed.");
 
-                reports.Add(SizingEngine.Size(graph, rules, item.FlowM3s, typeMatcher));
+                reports.Add(IsHvac
+                    ? DuctSizingEngine.Size(graph, rules, item.FlowM3s, ductTypeMatcher)
+                    : SizingEngine.Size(graph, rules, item.FlowM3s, typeMatcher));
             }
 
             SizingReport merged = SizingReport.Merge(reports);
@@ -158,9 +184,9 @@ namespace MepResizer.Revit
         }
 
         /// <summary>
-        /// Applies the ticked results: resizes the pipes, switches the fittings and valves
-        /// to their new type, writes the shared parameters and stores edited equipment
-        /// flows back in their parameter.
+        /// Applies the ticked results: resizes the pipes or ducts, switches the fittings,
+        /// valves, dampers and air terminals to their new type, writes the shared parameters
+        /// and stores edited equipment flows back in their parameter.
         /// </summary>
         public ApplySummary Apply(SizingReport report, IList<EquipmentItem> items)
         {
@@ -168,7 +194,7 @@ namespace MepResizer.Revit
 
             var summary = new ApplySummary();
 
-            using (var transaction = new Transaction(_doc, "MEP Resizer - size pipes"))
+            using (var transaction = new Transaction(_doc, IsHvac ? "MEP Resizer - size ducts" : "MEP Resizer - size pipes"))
             {
                 transaction.Start();
 
@@ -176,7 +202,7 @@ namespace MepResizer.Revit
                 if (_settings.WriteSharedParameters)
                 {
                     string error;
-                    parametersBound = SharedParameters.EnsureBound(_doc, _doc.Application, _settings.SharedParameterGroup, out error);
+                    parametersBound = SharedParameters.EnsureBound(_doc, _doc.Application, _settings.SharedParameterGroup, _domain, out error);
                     if (!parametersBound)
                         summary.Messages.Add("The shared parameters were not created: " + error);
                 }
@@ -186,17 +212,21 @@ namespace MepResizer.Revit
                     Element element = _doc.GetElement(result.Key);
                     if (element == null)
                     {
-                        summary.Messages.Add(result.PipeName + ": the pipe was not found in the model.");
+                        summary.Messages.Add(result.PipeName + ": the " + (result.IsDuct ? "duct" : "pipe") + " was not found in the model.");
                         continue;
                     }
 
-                    if (result.CanApply) Resize(element, result, summary);
+                    if (result.CanApply)
+                    {
+                        if (result.IsDuct) ResizeDuct(element, result, summary);
+                        else Resize(element, result, summary);
+                    }
 
                     if (parametersBound && result.FlowM3s > 0.0)
                     {
                         try
                         {
-                            if (SharedParameters.Write(element, result)) summary.ParametersWritten++;
+                            if (SharedParameters.Write(element, result, _domain)) summary.ParametersWritten++;
                             else
                             {
                                 summary.ParametersFailed++;
@@ -258,14 +288,93 @@ namespace MepResizer.Revit
         }
 
         /// <summary>
-        /// Switches a fitting or valve to the type proposed for it and checks that the new
-        /// type really has the size of the pipes. When it does not, the original type is
-        /// restored.
+        /// Sets the size of a duct: the diameter of a round duct, the width and the height
+        /// of a rectangular or oval one. A duct that could not be set is put back the way
+        /// it was.
+        /// </summary>
+        private void ResizeDuct(Element element, PipeSizingResult result, ApplySummary summary)
+        {
+            DuctSize size = result.NewDuctSize;
+            if (size == null) return;
+
+            string text = size.Format(UnitConverter.DefaultLengthUnit(_settings.UnitSystem));
+
+            try
+            {
+                bool set;
+
+                if (size.Shape == DuctShape.Round)
+                {
+                    set = SetLength(element, BuiltInParameter.RBS_CURVE_DIAMETER_PARAM, size.DiameterM);
+                }
+                else
+                {
+                    Parameter width = element.get_Parameter(BuiltInParameter.RBS_CURVE_WIDTH_PARAM);
+                    Parameter height = element.get_Parameter(BuiltInParameter.RBS_CURVE_HEIGHT_PARAM);
+
+                    double originalWidth = width != null && width.HasValue ? width.AsDouble() : 0.0;
+                    double originalHeight = height != null && height.HasValue ? height.AsDouble() : 0.0;
+
+                    set = SetLength(width, size.WidthM) && SetLength(height, size.HeightM);
+
+                    if (!set)
+                    {
+                        try
+                        {
+                            if (width != null && originalWidth > 0.0) width.Set(originalWidth);
+                            if (height != null && originalHeight > 0.0) height.Set(originalHeight);
+                        }
+                        catch (Exception)
+                        {
+                            // The transaction is rolled back by the caller when this fails.
+                        }
+                    }
+                }
+
+                if (set)
+                {
+                    summary.Resized++;
+                }
+                else
+                {
+                    summary.ResizeFailed++;
+                    summary.Messages.Add(result.PipeName + ": the size could not be set to " + text +
+                        ". The size may not be in the duct size table, or the duct may not be resizable.");
+                }
+            }
+            catch (Exception ex)
+            {
+                summary.ResizeFailed++;
+                summary.Messages.Add(result.PipeName + ": " + ex.Message);
+            }
+        }
+
+        private static bool SetLength(Element element, BuiltInParameter parameter, double meters)
+        {
+            return SetLength(element.get_Parameter(parameter), meters);
+        }
+
+        private static bool SetLength(Parameter parameter, double meters)
+        {
+            if (parameter == null || parameter.IsReadOnly) return false;
+
+            double target = RevitUnits.ToFeet(meters);
+            if (!parameter.Set(target)) return false;
+
+            return Math.Abs(parameter.AsDouble() - target) <= 1e-6;
+        }
+
+        /// <summary>
+        /// Switches a fitting, valve, damper or air terminal to the type proposed for it and
+        /// checks that the new type really has the size of the pipes or ducts. When it does
+        /// not, the original type is restored.
         /// </summary>
         private void ResizeFitting(FittingResult result, ApplySummary summary)
         {
             string name = SizingEngine.DescribeFitting(result);
-            string size = FormatSize(result.TargetSizeM);
+            string size = result.TargetDuctSize != null
+                ? result.TargetDuctSize.Format(UnitConverter.DefaultLengthUnit(_settings.UnitSystem))
+                : FormatSize(result.TargetSizeM);
 
             try
             {
@@ -288,7 +397,11 @@ namespace MepResizer.Revit
                 ElementId original = instance.GetTypeId();
                 instance.ChangeTypeId(type.Id);
 
-                if (instance.GetTypeId() == type.Id && FittingTypeMatcher.MatchesSize(instance, result.TargetSizeM))
+                bool fits = result.TargetDuctSize != null
+                    ? DuctFittingTypeMatcher.MatchesSize(instance, result.TargetDuctSize)
+                    : FittingTypeMatcher.MatchesSize(instance, result.TargetSizeM);
+
+                if (instance.GetTypeId() == type.Id && fits)
                 {
                     summary.FittingsResized++;
                     return;

@@ -62,10 +62,10 @@ namespace MepResizer.Revit.UI
             _traversal = Ui.ComboBox(new[]
             {
                 "Whole connected run (through fittings and accessories)",
-                "Only the pipes attached directly to the equipment"
+                "Only the pipes or ducts attached directly to the equipment"
             }, _working.Traversal == TraversalMode.DirectlyConnected ? 1 : 0);
-            _writeShared = Ui.CheckBox("Write Design Flow, Velocity and Head Loss to shared parameters on each pipe",
-                _working.WriteSharedParameters);
+            _writeShared = Ui.CheckBox("Write the design flow, velocity and pressure loss to shared parameters " +
+                "on each pipe or duct", _working.WriteSharedParameters);
             _sharedGroup = Ui.TextBox(_working.SharedParameterGroup, 220);
 
             var root = new DockPanel { Margin = new Thickness(12) };
@@ -143,7 +143,7 @@ namespace MepResizer.Revit.UI
             Ui.AddRow(form, "Flow parameter of the family", _flowParameter, null);
             Ui.AddRow(form, Ui.Note("Leave empty to use the flow Revit calculates for the equipment's connectors, " +
                 "or the first flow-type parameter of the family."));
-            Ui.AddRow(form, "Pipes to size", _traversal, null);
+            Ui.AddRow(form, "Runs to size", _traversal, null);
             Ui.AddRow(form, _writeShared);
             Ui.AddRow(form, "Shared parameter group", _sharedGroup, null);
 

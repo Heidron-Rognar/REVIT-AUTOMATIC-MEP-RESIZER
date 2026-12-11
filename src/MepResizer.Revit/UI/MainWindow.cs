@@ -9,6 +9,7 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Interop;
 using System.Windows.Media;
+using MepResizer.Core.Network;
 using MepResizer.Core.Rules;
 using MepResizer.Core.Sizing;
 
@@ -24,6 +25,8 @@ namespace MepResizer.Revit.UI
         private readonly ResizerService _service;
         private readonly ResizerSettings _settings;
         private readonly IList<EquipmentItem> _items;
+        private readonly MepDomain _domain;
+        private readonly bool _ducts;
 
         private readonly List<TextBox> _flowBoxes = new List<TextBox>();
         private readonly List<TextBlock> _flowUnits = new List<TextBlock>();
@@ -41,6 +44,12 @@ namespace MepResizer.Revit.UI
         private SizingReport _report;
         private RuleSet _rules;
 
+        // Duct options: the method and the aspect ratio of the selected rule set.
+        private ComboBox _ductMethodBox;
+        private ComboBox _ductRatioBox;
+        private TextBlock _ductTarget;
+        private bool _updatingDuctOptions;
+
         /// <summary>True when the dialog wrote changes to the model.</summary>
         public bool Applied { get; private set; }
 
@@ -55,8 +64,12 @@ namespace MepResizer.Revit.UI
             _service = service ?? throw new ArgumentNullException(nameof(service));
             _settings = settings ?? throw new ArgumentNullException(nameof(settings));
             _items = items ?? throw new ArgumentNullException(nameof(items));
+            _domain = service.Discipline;
+            _ducts = _domain == MepDomain.Hvac;
 
-            Title = "MEP Resizer - size pipes from the equipment flow";
+            Title = _ducts
+                ? "MEP Resizer - size ducts from the equipment flow"
+                : "MEP Resizer - size pipes from the equipment flow";
             Width = 1180;
             Height = 760;
             MinWidth = 900;
@@ -65,6 +78,7 @@ namespace MepResizer.Revit.UI
             ShowInTaskbar = false;
 
             _ruleSetBox = new ComboBox { MinWidth = 240, VerticalAlignment = VerticalAlignment.Center };
+            _ruleSetBox.SelectionChanged += OnRuleSetChanged;
             _grid = BuildGrid();
             _fittingGrid = BuildFittingGrid();
             _pressureLoss = new TextBox
@@ -91,10 +105,11 @@ namespace MepResizer.Revit.UI
 
             var header = new StackPanel { Orientation = Orientation.Vertical };
             header.Children.Add(Ui.Heading("Equipment and design flow"));
-            header.Children.Add(Ui.Note("The flow of each item drives the sizing of the pipes connected to it. " +
-                "Type a value to replace what was read from the model."));
+            header.Children.Add(Ui.Note("The flow of each item drives the sizing of the " + (_ducts ? "ducts" : "pipes") +
+                " connected to it. Type a value to replace what was read from the model."));
             header.Children.Add(BuildEquipmentPanel());
             header.Children.Add(BuildRuleSetRow());
+            if (_ducts) header.Children.Add(BuildDuctOptionsRow());
             DockPanel.SetDock(header, Dock.Top);
             root.Children.Add(header);
 
@@ -124,8 +139,12 @@ namespace MepResizer.Revit.UI
             root.Children.Add(_details);
 
             var tabs = new TabControl();
-            tabs.Items.Add(new TabItem { Header = "Pipes", Content = _grid });
-            tabs.Items.Add(new TabItem { Header = "Fittings and valves", Content = _fittingGrid });
+            tabs.Items.Add(new TabItem { Header = _ducts ? "Ducts" : "Pipes", Content = _grid });
+            tabs.Items.Add(new TabItem
+            {
+                Header = _ducts ? "Fittings, dampers and terminals" : "Fittings and valves",
+                Content = _fittingGrid
+            });
             tabs.Items.Add(new TabItem { Header = "Pressure loss", Content = _pressureLoss });
             root.Children.Add(tabs);
 
@@ -134,7 +153,7 @@ namespace MepResizer.Revit.UI
             ReloadRuleSets();
 
             _details.Text = string.IsNullOrEmpty(settingsWarning)
-                ? "Press Calculate to size the connected pipes."
+                ? "Press Calculate to size the connected " + (_ducts ? "ducts." : "pipes.")
                 : settingsWarning;
 
             AttachToRevit();
@@ -183,7 +202,8 @@ namespace MepResizer.Revit.UI
 
                 var source = new TextBlock
                 {
-                    Text = item.FlowSource + "; " + item.ConnectedPipes.ToString(CultureInfo.CurrentCulture) + " pipe(s) attached",
+                    Text = item.FlowSource + "; " + item.ConnectedPipes.ToString(CultureInfo.CurrentCulture) +
+                           (_ducts ? " duct(s) attached" : " pipe(s) attached"),
                     VerticalAlignment = VerticalAlignment.Center,
                     Foreground = Brushes.DimGray,
                     Margin = new Thickness(12, 0, 0, 0)
@@ -217,7 +237,36 @@ namespace MepResizer.Revit.UI
             return row;
         }
 
-        private static DataGrid BuildGrid()
+        private UIElement BuildDuctOptionsRow()
+        {
+            var row = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Margin = new Thickness(0, 4, 0, 4)
+            };
+
+            row.Children.Add(Ui.Label("Duct method:"));
+
+            _ductMethodBox = Ui.ComboBox(new[] { "Equal friction", "Constant velocity" }, 0);
+            _ductMethodBox.MinWidth = 150;
+            _ductMethodBox.SelectionChanged += OnDuctOptionsChanged;
+            row.Children.Add(_ductMethodBox);
+
+            row.Children.Add(Ui.Label("Aspect ratio:"));
+
+            _ductRatioBox = Ui.ComboBox(new[] { "1:1", "2:1", "3:1", "4:1" }, 1);
+            _ductRatioBox.MinWidth = 70;
+            _ductRatioBox.SelectionChanged += OnDuctOptionsChanged;
+            row.Children.Add(_ductRatioBox);
+
+            _ductTarget = Ui.Unit(string.Empty);
+            _ductTarget.Margin = new Thickness(12, 0, 0, 0);
+            row.Children.Add(_ductTarget);
+
+            return row;
+        }
+
+        private DataGrid BuildGrid()
         {
             var grid = new DataGrid
             {
@@ -235,21 +284,21 @@ namespace MepResizer.Revit.UI
 
             grid.Columns.Add(CheckColumn("Apply", "Apply"));
             grid.Columns.Add(TextColumn("Equipment", "Equipment", false));
-            grid.Columns.Add(TextColumn("Pipe", "Pipe", false));
+            grid.Columns.Add(TextColumn(_ducts ? "Duct" : "Pipe", "Pipe", false));
             grid.Columns.Add(TextColumn("System", "System", false));
             grid.Columns.Add(TextColumn("Length", "Length", false));
             grid.Columns.Add(TextColumn("Flow", "Flow", false));
             grid.Columns.Add(TextColumn("Current size", "CurrentSize", false));
             grid.Columns.Add(TextColumn("New size", "NewSize", false));
             grid.Columns.Add(TextColumn("Velocity", "Velocity", false));
-            grid.Columns.Add(TextColumn("Head loss", "HeadLoss", false));
+            grid.Columns.Add(TextColumn(_ducts ? "Pressure loss per m" : "Head loss", "HeadLoss", false));
             grid.Columns.Add(TextColumn("Status", "Status", false));
             grid.Columns.Add(TextColumn("Notes", "Notes", true));
 
             return grid;
         }
 
-        private static DataGrid BuildFittingGrid()
+        private DataGrid BuildFittingGrid()
         {
             var grid = new DataGrid
             {
@@ -269,6 +318,7 @@ namespace MepResizer.Revit.UI
             grid.Columns.Add(TextColumn("Equipment", "Equipment", false));
             grid.Columns.Add(TextColumn("Item", "Name", false));
             grid.Columns.Add(TextColumn("System", "System", false));
+            grid.Columns.Add(TextColumn("Kind", "Kind", false));
             grid.Columns.Add(TextColumn("Current size", "CurrentSize", false));
             grid.Columns.Add(TextColumn("New size", "NewSize", false));
             grid.Columns.Add(TextColumn("New type", "NewType", false));
@@ -334,6 +384,86 @@ namespace MepResizer.Revit.UI
             return _settings.GetRuleSetOrDefault(_ruleSetBox.SelectedItem as string);
         }
 
+        private static DuctRules DuctRulesOf(RuleSet rules)
+        {
+            if (rules.Ducts == null) rules.Ducts = new DuctRules();
+            return rules.Ducts;
+        }
+
+        /// <summary>Shows the method and the aspect ratio of the selected rule set.</summary>
+        private void SyncDuctOptions()
+        {
+            if (!_ducts || _ductMethodBox == null) return;
+
+            DuctRules ducts = DuctRulesOf(SelectedRules());
+
+            _updatingDuctOptions = true;
+            _ductMethodBox.SelectedIndex = ducts.Method == DuctSizingMethod.ConstantVelocity ? 1 : 0;
+            _ductRatioBox.SelectedIndex = Math.Max(0, Math.Min(3, ducts.MaxAspectRatio - 1));
+            _updatingDuctOptions = false;
+
+            UpdateDuctTarget();
+        }
+
+        private void UpdateDuctTarget()
+        {
+            if (!_ducts || _ductTarget == null) return;
+
+            DuctRules ducts = DuctRulesOf(SelectedRules());
+
+            if (_ductMethodBox.SelectedIndex == 1)
+            {
+                VelocityUnit unit = UnitConverter.DefaultVelocityUnit(_settings.UnitSystem);
+                _ductTarget.Text = "Target velocity " + UnitConverter.FormatWithUnit(
+                    UnitConverter.VelocityFromSi(ducts.TargetVelocityMps, unit), 2, UnitConverter.Symbol(unit));
+            }
+            else
+            {
+                GradientUnit unit = UnitConverter.DefaultDuctGradientUnit(_settings.UnitSystem);
+                _ductTarget.Text = "Target friction " + UnitConverter.FormatWithUnit(
+                    UnitConverter.GradientFromSi(ducts.TargetFrictionPaPerM, unit, ducts.AirDensityKgPerM3),
+                    3, UnitConverter.Symbol(unit));
+            }
+
+            _ductTarget.Text += "  (changed under Edit rules)";
+        }
+
+        /// <summary>
+        /// Applies the method and the aspect ratio chosen in the dialog. The choice holds
+        /// for this run only: the rule set itself is not saved, so the next run starts
+        /// again from the values stored in the rule set.
+        /// </summary>
+        private void OnDuctOptionsChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_updatingDuctOptions || !_ducts || _ductMethodBox == null) return;
+            UpdateDuctTarget();
+        }
+
+        /// <summary>
+        /// Returns the selected rule set with the method and the aspect ratio chosen in the
+        /// dialog. The stored rule set is not changed.
+        /// </summary>
+        private RuleSet RulesForRun()
+        {
+            RuleSet rules = SelectedRules();
+            if (_ducts && rules != null)
+            {
+                rules = rules.Clone();
+                DuctRules ducts = DuctRulesOf(rules);
+                ducts.Method = _ductMethodBox.SelectedIndex == 1
+                    ? DuctSizingMethod.ConstantVelocity
+                    : DuctSizingMethod.EqualFriction;
+                ducts.MaxAspectRatio = Math.Max(1, Math.Min(4, _ductRatioBox.SelectedIndex + 1));
+            }
+
+            return rules;
+        }
+
+        private void OnRuleSetChanged(object sender, SelectionChangedEventArgs e)
+        {
+            SyncDuctOptions();
+        }
+
         private void ReloadRuleSets()
         {
             _ruleSetBox.Items.Clear();
@@ -350,6 +480,7 @@ namespace MepResizer.Revit.UI
             }
 
             _ruleSetBox.SelectedIndex = index >= 0 ? index : (_settings.RuleSets.Count > 0 ? 0 : -1);
+            SyncDuctOptions();
 
             // The flow boxes follow the unit chosen in the settings.
             for (int i = 0; i < _items.Count; i++)
@@ -381,9 +512,14 @@ namespace MepResizer.Revit.UI
 
         private void Analyze()
         {
-            _rules = SelectedRules();
+            _rules = RulesForRun();
 
             IList<string> problems = _rules.Validate();
+            if (_ducts)
+            {
+                foreach (string problem in DuctRulesOf(_rules).Validate()) problems.Add(problem);
+            }
+
             if (problems.Count > 0)
             {
                 MessageBox.Show("The rule set \"" + _rules.Name + "\" cannot be used:\n\n" + string.Join("\n", problems),
@@ -408,7 +544,9 @@ namespace MepResizer.Revit.UI
 
         private void ShowReport()
         {
-            double density = _rules.GetFluid().DensityKgPerM3;
+            double density = _ducts
+                ? DuctRulesOf(_rules).GetAir().DensityKgPerM3
+                : _rules.GetFluid().DensityKgPerM3;
 
             _rows.Clear();
             var appliedPipes = new HashSet<string>(StringComparer.Ordinal);
@@ -420,7 +558,7 @@ namespace MepResizer.Revit.UI
 
                 if (result.Apply && result.Key != null) appliedPipes.Add(result.Key);
 
-                _rows.Add(new SizingRow(result, _settings, density));
+                _rows.Add(new SizingRow(result, _settings, density, _domain));
             }
 
             _fittingRows.Clear();
@@ -437,7 +575,7 @@ namespace MepResizer.Revit.UI
                 }
 
                 result.Apply = result.Changed && !string.IsNullOrEmpty(result.NewTypeKey) && pipeApplied;
-                _fittingRows.Add(new FittingRow(result, _settings, density));
+                _fittingRows.Add(new FittingRow(result, _settings, density, _domain));
             }
 
             _grid.ItemsSource = null;
@@ -456,7 +594,7 @@ namespace MepResizer.Revit.UI
             var text = new StringBuilder();
 
             if (_report.Pipes.Count == 0 && _report.Fittings.Count == 0)
-                text.AppendLine("No pipes were found for the selected equipment.");
+                text.AppendLine("No " + (_ducts ? "ducts" : "pipes") + " were found for the selected equipment.");
 
             if (_report.Warnings.Count > 0)
             {
@@ -480,7 +618,9 @@ namespace MepResizer.Revit.UI
                 return text.ToString();
             }
 
-            PressureUnit pressureUnit = UnitConverter.DefaultPressureUnit(_settings.UnitSystem);
+            PressureUnit pressureUnit = _ducts
+                ? UnitConverter.DefaultDuctPressureUnit(_settings.UnitSystem)
+                : UnitConverter.DefaultPressureUnit(_settings.UnitSystem);
             string pressureSymbol = UnitConverter.Symbol(pressureUnit);
             LengthUnit lengthUnit = UnitConverter.DefaultLengthUnit(_settings.UnitSystem);
 
@@ -509,9 +649,13 @@ namespace MepResizer.Revit.UI
 
                 foreach (PathItem item in path.Items)
                 {
-                    text.Append("  ").Append(Pad(item.Kind == PathItemKind.Pipe ? "Pipe" : string.Empty, 6))
+                    string itemSize = item.DuctSize != null
+                        ? item.DuctSize.Format(lengthUnit)
+                        : item.SizeM > 0.0 ? Size(item.SizeM, lengthUnit) : string.Empty;
+
+                    text.Append("  ").Append(Pad(item.Kind == PathItemKind.Pipe ? (_ducts ? "Duct" : "Pipe") : string.Empty, 6))
                         .Append(Pad(item.Name ?? string.Empty, 34))
-                        .Append(Pad(item.SizeM > 0.0 ? Size(item.SizeM, lengthUnit) : string.Empty, 12))
+                        .Append(Pad(itemSize, 12))
                         .Append(Pad(item.Kind == PathItemKind.Pipe ? Size(item.LengthM, lengthUnit) : string.Empty, 14));
 
                     if (item.Kind == PathItemKind.Allowance)
@@ -529,8 +673,9 @@ namespace MepResizer.Revit.UI
                     text.AppendLine();
                 }
 
-                text.Append("  = pipes ").Append(Pressure(path.PipeLossPa, density, pressureUnit))
-                    .Append(" + fittings and valves ").Append(Pressure(path.FittingLossPa, density, pressureUnit))
+                text.Append(_ducts ? "  = ducts " : "  = pipes ").Append(Pressure(path.PipeLossPa, density, pressureUnit))
+                    .Append(_ducts ? " + fittings, dampers and terminals " : " + fittings and valves ")
+                    .Append(Pressure(path.FittingLossPa, density, pressureUnit))
                     .Append(" + allowance ").Append(Pressure(path.AllowancePa, density, pressureUnit))
                     .Append(' ').Append(pressureSymbol).AppendLine();
             }
@@ -576,7 +721,7 @@ namespace MepResizer.Revit.UI
             }
             catch (Exception ex)
             {
-                MessageBox.Show("The pipes could not be sized.\n\n" + ex.Message,
+                MessageBox.Show("The " + (_ducts ? "ducts" : "pipes") + " could not be sized.\n\n" + ex.Message,
                     Title, MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
@@ -599,7 +744,10 @@ namespace MepResizer.Revit.UI
 
             if (ticked == 0 && fittingsTicked == 0)
             {
-                MessageBox.Show("No pipe or fitting is ticked for resizing.", Title, MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(_ducts
+                        ? "No duct, fitting, damper or air terminal is ticked for resizing."
+                        : "No pipe or fitting is ticked for resizing.",
+                    Title, MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
 
@@ -616,13 +764,18 @@ namespace MepResizer.Revit.UI
             }
 
             var text = new StringBuilder();
-            text.AppendLine(summary.Resized.ToString(CultureInfo.CurrentCulture) + " pipe(s) resized.");
+            text.AppendLine(summary.Resized.ToString(CultureInfo.CurrentCulture) +
+                (_ducts ? " duct(s) resized." : " pipe(s) resized."));
             text.AppendLine(summary.FittingsResized.ToString(CultureInfo.CurrentCulture) +
-                " fitting(s) or valve(s) switched to their new type.");
+                (_ducts
+                    ? " fitting(s), damper(s) or air terminal(s) switched to their new type."
+                    : " fitting(s) or valve(s) switched to their new type."));
 
             if (_settings.WriteSharedParameters)
                 text.AppendLine(summary.ParametersWritten.ToString(CultureInfo.CurrentCulture) +
-                    " pipe(s) received the Design Flow, Velocity and Head Loss parameters.");
+                    (_ducts
+                        ? " duct(s) received the Design Air Flow, Air Velocity and Air Pressure Loss parameters."
+                        : " pipe(s) received the Design Flow, Velocity and Head Loss parameters."));
 
             if (summary.FlowsStored > 0)
                 text.AppendLine(summary.FlowsStored.ToString(CultureInfo.CurrentCulture) +

@@ -42,7 +42,7 @@ if (-not $build) { throw "No build was found for Revit $RevitVersion. Build it f
 
 $source = $build.Directory.FullName
 
-foreach ($file in 'MepResizer.Core.dll', 'MepResizer.addin', 'Resources/SizePipes32.png', 'Resources/RuleSets32.png') {
+foreach ($file in 'MepResizer.Core.dll', 'MepResizer.addin', 'Resources/SizePipes32.png', 'Resources/SizeDucts32.png', 'Resources/RuleSets32.png') {
     if (-not (Test-Path (Join-Path $source $file))) { throw "$file is missing from $source." }
 }
 

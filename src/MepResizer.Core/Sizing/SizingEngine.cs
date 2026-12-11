@@ -569,48 +569,7 @@ namespace MepResizer.Core.Sizing
 
         private static void BuildPaths(NetworkGraph graph, RuleSet rules, FlowSolution solution, SizingReport report)
         {
-            int root = graph.RootIndex;
-
-            foreach (NetworkTerminal terminal in graph.Terminals)
-            {
-                if (terminal.NodeIndex == root) continue;
-
-                var nodes = new List<int>();
-                int node = terminal.NodeIndex;
-                int guard = 0;
-
-                while (node >= 0 && node != root && guard <= graph.Nodes.Count)
-                {
-                    guard++;
-                    nodes.Add(node);
-                    node = solution.ParentNode[node];
-                }
-
-                if (node != root) continue; // not connected to the equipment
-                nodes.Reverse();
-
-                var pipes = new List<int>();
-                var fittings = new List<int>();
-                foreach (int index in nodes)
-                {
-                    NodeKind kind = graph.Nodes[index].Kind;
-                    if (kind == NodeKind.Pipe) pipes.Add(index);
-                    else if (kind == NodeKind.PassThrough) fittings.Add(index);
-                }
-
-                if (pipes.Count == 0) continue;
-
-                report.Paths.Add(new PathResult
-                {
-                    TerminalName = string.IsNullOrEmpty(terminal.Name) ? "Open end" : terminal.Name,
-                    PipeNodes = pipes,
-                    FittingNodes = fittings,
-                    NodePath = nodes,
-                    Items = new List<PathItem>(),
-                    LimitPa = rules.MaxTotalHeadLossPa ?? 0.0,
-                    Complies = true
-                });
-            }
+            RunPaths.Build(graph, rules.MaxTotalHeadLossPa ?? 0.0, solution, report);
         }
 
         private static void UpdatePathTotals(
@@ -619,32 +578,7 @@ namespace MepResizer.Core.Sizing
             Dictionary<int, FittingResult> fittingByNode,
             RuleSet rules)
         {
-            double pipeLoss = 0.0;
-            foreach (int nodeIndex in path.PipeNodes)
-            {
-                PipeSizingResult result = results[nodeIndex];
-                pipeLoss += result.HasNewSize ? result.HeadLossPa : result.CurrentHeadLossPa;
-            }
-
-            double fittingLoss = 0.0;
-            bool unknown = false;
-            foreach (int nodeIndex in path.FittingNodes)
-            {
-                FittingResult fitting = fittingByNode[nodeIndex];
-                fittingLoss += fitting.LossPa;
-                if (fitting.NeedsAllowance) unknown = true;
-            }
-
-            // The allowance stands in for the items of the run that have no loss data.
-            double allowance = unknown ? pipeLoss * rules.FittingAllowancePercent / 100.0 : 0.0;
-
-            path.PipeLossPa = pipeLoss;
-            path.FittingLossPa = fittingLoss;
-            path.AllowancePa = allowance;
-            path.TotalHeadLossPa = pipeLoss + fittingLoss + allowance;
-            path.HasUnknownFittingLoss = unknown;
-            path.Complies = !path.Unresolvable &&
-                            (!path.HasLimit || path.TotalHeadLossPa <= path.LimitPa * (1.0 + Tolerance));
+            RunPaths.UpdateTotals(path, results, fittingByNode, rules);
         }
 
         private static void BuildPathItems(
@@ -653,64 +587,7 @@ namespace MepResizer.Core.Sizing
             Dictionary<int, FittingResult> fittingByNode,
             RuleSet rules)
         {
-            var items = new List<PathItem>();
-
-            foreach (int nodeIndex in path.NodePath)
-            {
-                PipeSizingResult pipe;
-                if (results.TryGetValue(nodeIndex, out pipe))
-                {
-                    items.Add(new PathItem
-                    {
-                        Kind = PathItemKind.Pipe,
-                        Key = pipe.Key,
-                        Name = pipe.PipeName,
-                        SizeM = pipe.HasNewSize ? pipe.NewNominalM : pipe.CurrentNominalM,
-                        LengthM = pipe.LengthM,
-                        FlowM3s = pipe.FlowM3s,
-                        Velocity = pipe.HasNewSize ? pipe.Velocity : pipe.CurrentVelocity,
-                        LossPa = pipe.HasNewSize ? pipe.HeadLossPa : pipe.CurrentHeadLossPa,
-                        Detail = string.Empty
-                    });
-                    continue;
-                }
-
-                FittingResult fitting;
-                if (fittingByNode.TryGetValue(nodeIndex, out fitting))
-                {
-                    items.Add(new PathItem
-                    {
-                        Kind = PathItemKind.Fitting,
-                        Key = fitting.Key,
-                        Name = DescribeFitting(fitting),
-                        SizeM = fitting.Changed && fitting.HasTargetSize ? fitting.TargetSizeM : fitting.CurrentSizeM,
-                        LengthM = 0.0,
-                        FlowM3s = fitting.FlowM3s,
-                        Velocity = fitting.Velocity,
-                        LossPa = fitting.LossPa,
-                        Detail = DescribeLoss(fitting)
-                    });
-                }
-            }
-
-            if (path.AllowancePa > 0.0)
-            {
-                items.Add(new PathItem
-                {
-                    Kind = PathItemKind.Allowance,
-                    Key = null,
-                    Name = string.Format(CultureInfo.InvariantCulture,
-                        "Allowance for items without loss data ({0:0.##} % of pipe friction)", rules.FittingAllowancePercent),
-                    SizeM = 0.0,
-                    LengthM = 0.0,
-                    FlowM3s = 0.0,
-                    Velocity = 0.0,
-                    LossPa = path.AllowancePa,
-                    Detail = string.Empty
-                });
-            }
-
-            path.Items = items;
+            RunPaths.BuildItems(path, results, fittingByNode, rules);
         }
 
         /// <summary>Family and type name of a fitting or valve, for the report.</summary>

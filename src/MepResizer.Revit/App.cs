@@ -34,6 +34,11 @@ namespace MepResizer.Revit
 
                 AddButton(panel, "RuleSets", "Rule Sets", typeof(RuleSetsCommand).FullName, "RuleSets32.png",
                     "Define the sizing rules: maximum velocity, maximum head loss and more.");
+
+                RibbonPanel ductPanel = application.CreateRibbonPanel(TabName, "Duct sizing");
+
+                AddButton(ductPanel, "SizeDucts", "Size Ducts", typeof(SizeDuctsCommand).FullName, "SizeDucts32.png",
+                    "Size the ducts connected to the selected equipment from its air flow.");
             }
             catch (Exception ex)
             {

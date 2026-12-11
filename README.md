@@ -1,8 +1,8 @@
 # MEP Resizer
 
-A Revit add-in that sizes the pipes connected to a piece of equipment from the equipment's design flow.
+A Revit add-in that sizes the pipes and the ducts connected to a piece of equipment from the equipment's design flow.
 
-You pick the equipment, confirm or type its flow, and the add-in works out the flow in every connected pipe, chooses a size for each pipe from your sizing rules, shows the result, and on request resizes the pipes and records **Design Flow**, **Velocity** and **Head Loss** in shared parameters on every pipe.
+You pick the equipment, confirm or type its flow, and the add-in works out the flow in every connected pipe or duct, chooses a size for each from your sizing rules, shows the result, and on request resizes them and records the design flow, the velocity and the pressure loss in shared parameters on every pipe and duct.
 
 ## Supported Revit versions
 
@@ -38,7 +38,7 @@ src/MepResizer.Revit/bin/R2026/Release R2026/net8.0-windows/
     MepResizer.Revit.dll
     MepResizer.Core.dll
     MepResizer.addin
-    Resources/SizePipes32.png, RuleSets32.png
+    Resources/SizePipes32.png, SizeDucts32.png, RuleSets32.png
 ```
 
 ### Install
@@ -60,6 +60,10 @@ Close Revit before updating. The previous installation is copied to `%LOCALAPPDA
 | `update.cmd` | Ask, then install or update |
 | `update.cmd -Yes` | Install or update without asking |
 | `update.cmd -Versions 2026` | Only the named Revit versions |
+
+### Publishing a release
+
+The updater installs from the GitHub releases, not from `main`. To publish a release, push a `v<version>` tag, for example `git tag v0.2.0` and `git push origin v0.2.0`. The workflow then builds all six versions, tests the updater and publishes the release with one zip per Revit version and the updater zip. The tag name is the version the updater compares with the installed `MepResizer.version.txt`, so an installation is offered the update when the two differ.
 
 ## Using the add-in
 
@@ -84,7 +88,19 @@ A new installation starts with five rule sets. **Generic** is preselected; it ha
 | System / pipe type name contains | Restricts the rule set to matching pipes. |
 | Use the built-in size table when the pipe type has none | Falls back to a metric steel Schedule 40 table. |
 
-The **General** tab holds the unit system (SI or Imperial), the flow unit, the name of the family's flow parameter, whether to follow the whole connected run or only the pipes attached directly to the equipment, and whether to write the shared parameters. The defaults are SI with L/s and the whole connected run.
+Every rule set also carries the duct rules, at the bottom of its form.
+
+| Duct rule | Meaning |
+| --- | --- |
+| Sizing method | Equal friction (default) or constant velocity. |
+| Target air velocity | The air speed constant velocity aims for. Default 6 m/s. |
+| Target pressure loss per metre | The friction equal friction aims for. Default 1 Pa/m. |
+| Aspect ratio of rectangular ducts | 1:1, 2:1 (default), 3:1 or 4:1. |
+| Air density, Air dynamic viscosity | Default 1.204 kg/m3 and 0.0000181 Pa.s (dry air at 20 degrees Celsius). |
+| Duct roughness | Default 0.09 mm (galvanised steel). |
+| Keep the current size when it already meets the target | Otherwise both methods bring every duct to the target. |
+
+The **General** tab holds the unit system (SI or Imperial), the flow unit, the name of the family's flow parameter, whether to follow the whole connected run or only the pipes or ducts attached directly to the equipment, and whether to write the shared parameters. The defaults are SI with L/s and the whole connected run.
 
 ### 2. Size Pipes
 
@@ -95,6 +111,35 @@ The **General** tab holds the unit system (SI or Imperial), the flow unit, the n
 5. The **Fittings and valves** tab lists every inline item on the runs, with its current size, the size it must take, the type it will switch to, its pressure loss and its status. An item is ticked only when a pipe it sits between is ticked.
 6. The **Pressure loss** tab is the pressure loss report: every run from the equipment to an end, item by item, with the total and the limit.
 7. **Apply** resizes the ticked pipes, switches the ticked fittings and valves to their new type, and writes the shared parameters. **Export CSV...** saves the report (pipes, fittings, run totals and run items).
+
+### 3. Size Ducts
+
+1. Select one or more family instances with HVAC connectors (an air handling unit, a fan, a roof top unit) or pick them when prompted.
+2. The dialog lists them with the air flow read from the model. Type a value to override it.
+3. Choose a rule set, the duct method and the aspect ratio, and press **Calculate**. The method and the aspect ratio chosen here apply to this run only; the values stored in the rule set are not changed.
+4. The **Ducts** tab shows every duct: length, design flow, current size, proposed size, air velocity, pressure loss per metre and status. Ducts that can be resized are ticked. Flexible ducts are followed and reported, but never resized.
+5. The **Fittings, dampers and terminals** tab lists every duct fitting, damper and air terminal on the runs, with the size it must take, the type it will switch to, its pressure loss and its status.
+6. The **Pressure loss** tab is the pressure loss report: every run from the equipment to an end, item by item.
+7. **Apply** sets the size of the ticked ducts, switches the ticked items to their new type, and writes the shared parameters. **Export CSV...** saves the report.
+
+#### How a duct is sized
+
+* **Equal friction** (the default) takes the smallest size whose pressure loss per metre is at or below the target. **Constant velocity** takes the smallest size whose air speed is at or below the target.
+* The pressure loss is the Darcy-Weisbach equation with the Colebrook-White friction factor on the hydraulic diameter of the cross-section, using the air density, air viscosity and roughness of the rule set.
+* Sizes come from the project's duct size table (Mechanical Settings, Duct Settings). A round duct takes a diameter from the table. A rectangular or oval duct is built from two side lengths of the table with the chosen aspect ratio.
+* When the table has no size with the chosen aspect ratio that meets the target, the nearest flatter size is used, then the nearest less flat one. The duct is flagged **Aspect ratio adjusted** and the note gives the size and ratio used.
+* When even the largest size exceeds the target, the duct is flagged **Limits exceeded**.
+* Both methods bring every duct to the target, so a duct that is larger than it needs to be is reduced. Turn on "Keep the current size when it already meets the target" to leave such ducts alone.
+
+#### Flow, fittings, dampers and air terminals
+
+The flow in each duct is determined exactly as for pipes: the ductwork is followed from each connector of the equipment through ducts, fittings and dampers, and stops at air terminals, other equipment or open ends. An air terminal with a single duct connection ends its run with its own flow (read from its connectors or its flow parameter), and is also listed with the items that follow their duct.
+
+* Each duct fitting, damper and air terminal follows the ducts it connects. When the ducts change size, the item is switched to the type of the same family whose HVAC connectors have the new size.
+* The size of a type is read from temporary instances of the family's types, as for pipe fittings. When a family cannot be placed that way, the size is predicted from the names of its types (`600x400`, `Ø400`, `400 mm`, `16`), calibrated on the item as it is now; the proposal is then marked as not verified and checked after the type change.
+* The pressure loss comes from the loss coefficient defined on the item's connectors. When there is none, a typical coefficient is used if the rule set allows it (for example a damper: 0.2); otherwise the item is reported as having no loss data and the run gets the allowance.
+* An item between ducts of different sizes (a transition) is left unchanged and listed.
+* After a type change the add-in checks the connectors of the item. If the new type does not have the expected size, the original type is restored and the item is reported.
 
 ### Fittings and valves
 
@@ -138,19 +183,27 @@ On **Apply**, the add-in creates three shared parameters in the group **MEP Resi
 | Velocity | Piping velocity | Mean velocity in the pipe |
 | Head Loss | Piping pressure | Pressure drop along the pipe |
 
-The definitions go into the project's shared parameter file when one is set; otherwise the add-in uses `%APPDATA%\MepResizer\MepResizerSharedParameters.txt`. Existing bindings are left alone, except that the pipe categories are added when they are missing. Pipes that were not resized record the values of their current size.
+For ducts it creates three more, bound to the Ducts and Flex Ducts categories:
+
+| Parameter | Type | Value |
+| --- | --- | --- |
+| Design Air Flow | Air flow | Design air flow the duct was sized for |
+| Air Velocity | HVAC velocity | Mean air velocity in the duct |
+| Air Pressure Loss | HVAC pressure | Pressure drop along the duct |
+
+The definitions go into the project's shared parameter file when one is set; otherwise the add-in uses `%APPDATA%\MepResizer\MepResizerSharedParameters.txt`. Existing bindings are left alone, except that the pipe and duct categories are added when they are missing. Pipes and ducts that were not resized record the values of their current size.
 
 ## Project layout
 
 ```
 src/MepResizer.Core/          Revit-independent engine (netstandard2.0)
-    Hydraulics/               water properties, Hazen-Williams, Darcy-Weisbach, size tables, fitting losses
-    Rules/                    units, rule sets, settings file
-    Network/                  pipe network graph and flow solver
-    Sizing/                   sizing engine, report, CSV export
+    Hydraulics/               water and air properties, Hazen-Williams, Darcy-Weisbach, pipe and duct sizes, fitting losses
+    Rules/                    units, rule sets (pipes and ducts), settings file
+    Network/                  pipe and duct network graph and flow solver
+    Sizing/                   pipe and duct sizing engines, report, CSV export
 src/MepResizer.Revit/         the add-in
-    Revit/                    model access: network builder, flow reader, fitting types and losses, shared parameters
-    Commands/                 Size Pipes, Rule Sets
+    Revit/                    model access: network builder, flow reader, fitting types and losses, duct size table, shared parameters
+    Commands/                 Size Pipes, Size Ducts, Rule Sets
     UI/                       WPF dialogs
 tests/MepResizer.Core.Tests/  tests for the engine
 msbuild/RevitVersions.props   version to framework and reference-assembly mapping
@@ -166,11 +219,12 @@ tools/package.ps1             packs the build of one Revit version into a zip
 dotnet run --project tests/MepResizer.Core.Tests
 ```
 
-The tests need no test framework package; they cover the hydraulics against reference values, the unit conversions, the settings round trip, the flow solver and the sizing engine.
+The tests need no test framework package; they cover the hydraulics against reference values, the duct calculations, the unit conversions, the settings round trip, the flow solver and the pipe and duct sizing engines.
 
 ## Verification status
 
-* The engine is covered by 134 tests. They run on every build in GitHub Actions.
+* The engine is covered by 192 tests, 58 of them for ducts. They run on every build in GitHub Actions.
 * Every pull request, and every push to `main` or a `v*` tag, is built with MSBuild on Windows for all six Revit versions (2022 to 2027) and packed into a zip.
 * The updater is tested on Windows against a local stand-in for the GitHub API, with PowerShell 7 and with Windows PowerShell 5.1: install, nothing to do, decline, accept, and replacing itself with a newer updater.
 * The add-in itself has not been run inside Revit. Try it on a copy of a model first. The reading of fitting sizes from temporary instances and the type change have been compiled but never executed.
+* Duct sizing was written against the Revit API documentation, not against a live model. In particular, the assumption that the rectangular duct size table lists side lengths that can be combined freely, and that setting the width and height parameters resizes a rectangular duct, still has to be confirmed in a model with ducts.
