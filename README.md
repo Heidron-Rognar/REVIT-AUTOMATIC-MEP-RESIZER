@@ -61,6 +61,10 @@ Close Revit before updating. The previous installation is copied to `%LOCALAPPDA
 | `update.cmd -Yes` | Install or update without asking |
 | `update.cmd -Versions 2026` | Only the named Revit versions |
 
+### Publishing a release
+
+The updater installs from the GitHub releases, not from `main`. To publish a release, push a `v<version>` tag, for example `git tag v0.2.0` and `git push origin v0.2.0`. The workflow then builds all six versions, tests the updater and publishes the release with one zip per Revit version and the updater zip. The tag name is the version the updater compares with the installed `MepResizer.version.txt`, so an installation is offered the update when the two differ.
+
 ## Using the add-in
 
 ### 1. Rule Sets
