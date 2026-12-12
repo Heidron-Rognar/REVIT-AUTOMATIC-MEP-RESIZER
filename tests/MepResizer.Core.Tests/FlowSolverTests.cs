@@ -1,4 +1,6 @@
 using MepResizer.Core.Network;
+using MepResizer.Core.Rules;
+using MepResizer.Core.Sizing;
 
 namespace MepResizer.Core.Tests
 {
@@ -369,6 +371,214 @@ namespace MepResizer.Core.Tests
             Assert.True(HasWarning(b.FlowSolver, "full equipment flow"), "The assumption must be reported.");
             Assert.Same(FlowBasis.LoopConservative, BasisOf(b, p1));
             Assert.Same(FlowBasis.LoopConservative, BasisOf(b, p2));
+        }
+
+        [Test]
+        public void PerConnectorRootFlowsOverrideTheEquipmentFallbackIndependently()
+        {
+            var b = new GraphBuilder("Manifold");
+            NetworkPort firstPort = b.AddRootPort(PortDirection.Out);
+            NetworkPort secondPort = b.AddRootPort(PortDirection.Out);
+            firstPort.FlowM3s = 0.25 / 1000.0;
+            secondPort.FlowM3s = 0.75 / 1000.0;
+
+            NetworkNode first = b.Pipe("First", 10.0);
+            NetworkNode second = b.Pipe("Second", 10.0);
+            b.Connect(b.Root, 0, first, 0);
+            b.Connect(b.Root, 1, second, 0);
+            b.DeadEnd(first, 1);
+            b.DeadEnd(second, 1);
+
+            // The equipment-level value is deliberately different: the connector overrides win.
+            b.Solve(5.0);
+
+            Assert.Equal(0.25, b.FlowLitersPerSecond(first.Index), 1e-12);
+            Assert.Equal(0.75, b.FlowLitersPerSecond(second.Index), 1e-12);
+            Assert.False(HasWarning(b.FlowSolver, "separate runs"),
+                "Explicit connector flows resolve the split between the runs.");
+        }
+
+        [Test]
+        public void OpenStubOutDemandsDetermineTheirBranchesAndSumOnTheMain()
+        {
+            var b = new GraphBuilder("AHU");
+            double demandA = UnitConverter.FlowToSi(100.0, FlowUnit.UsGallonsPerMinute);
+            double demandB = UnitConverter.FlowToSi(349.0, FlowUnit.UsGallonsPerMinute);
+            double sourceFlow = UnitConverter.FlowToSi(449.0, FlowUnit.UsGallonsPerMinute);
+            Assert.Equal(sourceFlow, demandA + demandB, 1e-12);
+
+            NetworkPort outlet = b.AddRootPort(PortDirection.Out);
+            outlet.FlowM3s = sourceFlow;
+
+            NetworkNode main = b.Pipe("Main", 10.0);
+            NetworkNode tee = b.Fitting("Tee", 3);
+            NetworkNode branchA = b.Pipe("Tenant A", 5.0);
+            NetworkNode branchB = b.Pipe("Tenant B", 5.0);
+            b.Connect(b.Root, 0, main, 0);
+            b.Connect(main, 1, tee, 0);
+            b.Connect(tee, 1, branchA, 0);
+            b.Connect(tee, 2, branchB, 0);
+
+            b.Graph.AddTerminal(new NetworkTerminal
+            {
+                NodeIndex = branchA.Index,
+                PortIndex = 1,
+                ElementNodeIndex = branchA.Index,
+                Kind = TerminalKind.DeadEnd,
+                Direction = PortDirection.In,
+                FlowM3s = demandA,
+                IsOpenPipeEnd = true,
+                Name = "Tenant A stub-out"
+            });
+            b.Graph.AddTerminal(new NetworkTerminal
+            {
+                NodeIndex = branchB.Index,
+                PortIndex = 1,
+                ElementNodeIndex = branchB.Index,
+                Kind = TerminalKind.DeadEnd,
+                Direction = PortDirection.In,
+                FlowM3s = demandB,
+                IsOpenPipeEnd = true,
+                Name = "Tenant B stub-out"
+            });
+
+            b.Solve(sourceFlow * 1000.0);
+
+            Assert.Equal(449.0,
+                UnitConverter.FlowFromSi(b.FlowLitersPerSecond(main.Index) / 1000.0, FlowUnit.UsGallonsPerMinute),
+                1e-9);
+            Assert.Equal(100.0,
+                UnitConverter.FlowFromSi(b.FlowLitersPerSecond(branchA.Index) / 1000.0, FlowUnit.UsGallonsPerMinute),
+                1e-9);
+            Assert.Equal(349.0,
+                UnitConverter.FlowFromSi(b.FlowLitersPerSecond(branchB.Index) / 1000.0, FlowUnit.UsGallonsPerMinute),
+                1e-9);
+
+            SizingReport report = SizingEngine.Size(b.Graph, new RuleSet
+            {
+                Name = "AHU, one metre per second maximum",
+                MaxVelocity = 1.0,
+                MaxGradientPaPerM = null,
+                KeepCompliantSizes = false
+            }, sourceFlow);
+
+            PipeSizingResult mainResult = null;
+            foreach (PipeSizingResult result in report.Pipes)
+            {
+                if (result.NodeIndex == main.Index)
+                {
+                    mainResult = result;
+                    break;
+                }
+            }
+
+            Assert.True(mainResult != null, "The AHU main must be included in the sizing report.");
+            Assert.Equal(449.0,
+                UnitConverter.FlowFromSi(mainResult.FlowM3s, FlowUnit.UsGallonsPerMinute),
+                1e-9);
+            foreach (PipeSizingResult result in report.Pipes)
+            {
+                Assert.True(result.Velocity <= 1.0,
+                    result.PipeName + " must stay at or below the 1 m/s maximum velocity.");
+            }
+        }
+
+        [Test]
+        public void TwoLoadsOnOneAhuAt100And349GpmTotal449AndMeetOneMeterPerSecond()
+        {
+            var b = new GraphBuilder("AHU");
+            double demandA = UnitConverter.FlowToSi(100.0, FlowUnit.UsGallonsPerMinute);
+            double demandB = UnitConverter.FlowToSi(349.0, FlowUnit.UsGallonsPerMinute);
+            double sourceFlow = UnitConverter.FlowToSi(449.0, FlowUnit.UsGallonsPerMinute);
+            Assert.Equal(sourceFlow, demandA + demandB, 1e-12);
+
+            NetworkPort outlet = b.AddRootPort(PortDirection.Out);
+            outlet.FlowM3s = sourceFlow;
+
+            NetworkNode main = b.Pipe("AHU Main", 10.0);
+            NetworkNode tee = b.Fitting("Tee", 3);
+            NetworkNode branchA = b.Pipe("Load A branch", 5.0);
+            NetworkNode branchB = b.Pipe("Load B branch", 5.0);
+            NetworkNode loadA = b.Equipment("Load A");
+            NetworkNode loadB = b.Equipment("Load B");
+            b.Connect(b.Root, 0, main, 0);
+            b.Connect(main, 1, tee, 0);
+            b.Connect(tee, 1, branchA, 0);
+            b.Connect(tee, 2, branchB, 0);
+            b.EquipmentTerminal(branchA, 1, loadA, PortDirection.In, demandA * 1000.0, "Load A");
+            b.EquipmentTerminal(branchB, 1, loadB, PortDirection.In, demandB * 1000.0, "Load B");
+
+            b.Solve(sourceFlow * 1000.0);
+
+            Assert.Equal(449.0,
+                UnitConverter.FlowFromSi(b.FlowLitersPerSecond(main.Index) / 1000.0, FlowUnit.UsGallonsPerMinute),
+                1e-9);
+            Assert.Equal(100.0,
+                UnitConverter.FlowFromSi(b.FlowLitersPerSecond(branchA.Index) / 1000.0, FlowUnit.UsGallonsPerMinute),
+                1e-9);
+            Assert.Equal(349.0,
+                UnitConverter.FlowFromSi(b.FlowLitersPerSecond(branchB.Index) / 1000.0, FlowUnit.UsGallonsPerMinute),
+                1e-9);
+
+            SizingReport report = SizingEngine.Size(b.Graph, new RuleSet
+            {
+                Name = "AHU, one metre per second maximum",
+                MaxVelocity = 1.0,
+                MaxGradientPaPerM = null,
+                KeepCompliantSizes = false
+            }, sourceFlow);
+
+            PipeSizingResult mainResult = null;
+            foreach (PipeSizingResult result in report.Pipes)
+            {
+                if (result.NodeIndex == main.Index)
+                {
+                    mainResult = result;
+                    break;
+                }
+            }
+
+            Assert.True(mainResult != null, "The AHU main must be included in the sizing report.");
+            Assert.Equal(449.0,
+                UnitConverter.FlowFromSi(mainResult.FlowM3s, FlowUnit.UsGallonsPerMinute),
+                1e-9);
+            foreach (PipeSizingResult result in report.Pipes)
+            {
+                Assert.True(result.Velocity <= 1.0,
+                    result.PipeName + " must stay at or below the 1 m/s maximum velocity.");
+            }
+        }
+
+        [Test]
+        public void ExplicitZeroRootConnectorFlowOverridesNonzeroEquipmentFallback()
+        {
+            var b = new GraphBuilder("Pump");
+            NetworkPort port = b.AddRootPort(PortDirection.Out);
+            port.FlowM3s = 0.0;
+            NetworkNode pipe = b.Pipe("P1", 10.0);
+            b.Connect(b.Root, 0, pipe, 0);
+            b.DeadEnd(pipe, 1);
+
+            b.Solve(2.0);
+
+            Assert.Equal(0.0, b.FlowLitersPerSecond(pipe.Index), 1e-12);
+        }
+
+        [Test]
+        public void ExplicitZeroEquipmentTerminalFlowIsKnown()
+        {
+            var b = new GraphBuilder("Pump");
+            NetworkPort outlet = b.AddRootPort(PortDirection.Out);
+            outlet.FlowM3s = 0.0;
+            NetworkNode pipe = b.Pipe("P1", 10.0);
+            NetworkNode coil = b.Equipment("Coil");
+            b.Connect(b.Root, 0, pipe, 0);
+            b.EquipmentTerminal(pipe, 1, coil, PortDirection.In, 0.0, "Coil");
+
+            b.Solve(2.0);
+
+            Assert.Equal(0.0, b.FlowLitersPerSecond(pipe.Index), 1e-12);
+            Assert.Same(FlowBasis.DownstreamEquipment, BasisOf(b, pipe));
         }
 
         [Test]

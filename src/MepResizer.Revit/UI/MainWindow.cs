@@ -9,6 +9,12 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Interop;
 using System.Windows.Media;
+using Element = Autodesk.Revit.DB.Element;
+using ElementId = Autodesk.Revit.DB.ElementId;
+using UIDocument = Autodesk.Revit.UI.UIDocument;
+using UIView = Autodesk.Revit.UI.UIView;
+using View = Autodesk.Revit.DB.View;
+using XYZ = Autodesk.Revit.DB.XYZ;
 using MepResizer.Core.Network;
 using MepResizer.Core.Rules;
 using MepResizer.Core.Sizing;
@@ -16,11 +22,27 @@ using MepResizer.Core.Sizing;
 namespace MepResizer.Revit.UI
 {
     /// <summary>
-    /// The main dialog: the equipment and its design flow, the rule set to apply, the
-    /// proposed sizes and the buttons that calculate, apply and export them.
+    /// The guided sizing dialog: connector source flows and stub-out demands, sizing rules,
+    /// proposed sizes and the actions that calculate, apply and export them.
     /// </summary>
     internal sealed class MainWindow : Window
     {
+        private sealed class SourceFlowEditor
+        {
+            public EquipmentItem Equipment;
+            public SourceConnectorFlowInput Input;
+            public TextBox Box;
+            public TextBlock Unit;
+        }
+
+        private sealed class StubOutFlowEditor
+        {
+            public EquipmentItem Equipment;
+            public StubOutFlowInput Input;
+            public TextBox Box;
+            public TextBlock Unit;
+        }
+
         private readonly Autodesk.Revit.UI.UIApplication _uiApplication;
         private readonly ResizerService _service;
         private readonly ResizerSettings _settings;
@@ -28,8 +50,8 @@ namespace MepResizer.Revit.UI
         private readonly MepDomain _domain;
         private readonly bool _ducts;
 
-        private readonly List<TextBox> _flowBoxes = new List<TextBox>();
-        private readonly List<TextBlock> _flowUnits = new List<TextBlock>();
+        private readonly List<SourceFlowEditor> _sourceFlowEditors = new List<SourceFlowEditor>();
+        private readonly List<StubOutFlowEditor> _stubOutFlowEditors = new List<StubOutFlowEditor>();
         private readonly List<SizingRow> _rows = new List<SizingRow>();
         private readonly List<FittingRow> _fittingRows = new List<FittingRow>();
 
@@ -68,8 +90,8 @@ namespace MepResizer.Revit.UI
             _ducts = _domain == MepDomain.Hvac;
 
             Title = _ducts
-                ? "MEP Resizer - size ducts from the equipment flow"
-                : "MEP Resizer - size pipes from the equipment flow";
+                ? "MEP Resizer - size ducts from connector flows"
+                : "MEP Resizer - size pipes from connector flows";
             Width = 1180;
             Height = 760;
             MinWidth = 900;
@@ -104,9 +126,13 @@ namespace MepResizer.Revit.UI
             var root = new DockPanel { Margin = new Thickness(12) };
 
             var header = new StackPanel { Orientation = Orientation.Vertical };
-            header.Children.Add(Ui.Heading("Equipment and design flow"));
-            header.Children.Add(Ui.Note("The flow of each item drives the sizing of the " + (_ducts ? "ducts" : "pipes") +
-                " connected to it. Type a value to replace what was read from the model."));
+            header.Children.Add(Ui.Heading("Step 1 — Set connector flows and stub-out demands"));
+            header.Children.Add(Ui.Note(_ducts
+                ? "Enter a flow for every connected equipment connector; use 0 where there is no flow. Revit-calculated connector flows are prefilled when available. " +
+                  "These values apply to this sizing run only and are not written to family parameters."
+                : "Enter a flow for every connected equipment connector and a demand for every open, uncapped pipe end; use 0 where there is no flow. " +
+                  "Revit-calculated connector flows are prefilled when available; capped ends are not demands. " +
+                  "These values apply to this sizing run only and are not written to family parameters."));
             header.Children.Add(BuildEquipmentPanel());
             header.Children.Add(BuildRuleSetRow());
             if (_ducts) header.Children.Add(BuildDuctOptionsRow());
@@ -120,9 +146,9 @@ namespace MepResizer.Revit.UI
                 Margin = new Thickness(0, 8, 0, 0)
             };
 
-            buttons.Children.Add(Ui.Button("Calculate", OnCalculate));
+            buttons.Children.Add(Ui.Button("Calculate (Step 2)", OnCalculate));
 
-            _applyButton = Ui.Button("Apply", OnApply);
+            _applyButton = Ui.Button("Apply sizes (Step 3)", OnApply);
             _applyButton.IsEnabled = false;
             buttons.Children.Add(_applyButton);
 
@@ -139,7 +165,7 @@ namespace MepResizer.Revit.UI
             root.Children.Add(_details);
 
             var tabs = new TabControl();
-            tabs.Items.Add(new TabItem { Header = _ducts ? "Ducts" : "Pipes", Content = _grid });
+            tabs.Items.Add(new TabItem { Header = _ducts ? "Step 2 — Ducts" : "Step 2 — Pipes", Content = _grid });
             tabs.Items.Add(new TabItem
             {
                 Header = _ducts ? "Fittings, dampers and terminals" : "Fittings and valves",
@@ -165,62 +191,150 @@ namespace MepResizer.Revit.UI
         {
             var panel = new StackPanel { Orientation = Orientation.Vertical };
 
-            for (int i = 0; i < _items.Count; i++)
+            foreach (EquipmentItem item in _items)
             {
-                EquipmentItem item = _items[i];
-
-                var row = new Grid { Margin = new Thickness(0, 2, 0, 2) };
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
                 string title = item.Name;
                 if (!string.IsNullOrEmpty(item.TypeName) &&
                     !string.Equals(item.Name, item.TypeName, StringComparison.OrdinalIgnoreCase))
                     title += "  (" + item.TypeName + ")";
 
-                var name = new TextBlock
+                var equipmentHeader = new TextBlock
                 {
                     Text = title,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(0, 0, 12, 0)
+                    FontWeight = FontWeights.SemiBold,
+                    Margin = new Thickness(0, 8, 0, 2)
                 };
+                panel.Children.Add(equipmentHeader);
 
-                Grid.SetColumn(name, 0);
-                row.Children.Add(name);
-
-                TextBox box = Ui.TextBox(FormatFlow(item.FlowM3s), 110);
-                Grid.SetColumn(box, 1);
-                row.Children.Add(box);
-                _flowBoxes.Add(box);
-
-                TextBlock unit = Ui.Unit(UnitConverter.Symbol(_settings.FlowUnit));
-                Grid.SetColumn(unit, 2);
-                row.Children.Add(unit);
-                _flowUnits.Add(unit);
-
-                var source = new TextBlock
+                panel.Children.Add(SectionLabel("Connected equipment connectors"));
+                if (item.SourceFlows.Count == 0)
                 {
-                    Text = item.FlowSource + "; " + item.ConnectedPipes.ToString(CultureInfo.CurrentCulture) +
-                           (_ducts ? " duct(s) attached" : " pipe(s) attached"),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Foreground = Brushes.DimGray,
-                    Margin = new Thickness(12, 0, 0, 0)
-                };
+                    panel.Children.Add(Ui.Note("No connected equipment connector was found in this network."));
+                }
+                else
+                {
+                    foreach (SourceConnectorFlowInput input in item.SourceFlows)
+                        panel.Children.Add(BuildSourceFlowRow(item, input));
+                }
 
-                Grid.SetColumn(source, 3);
-                row.Children.Add(source);
-
-                panel.Children.Add(row);
+                if (!_ducts)
+                {
+                    panel.Children.Add(SectionLabel("Open, uncapped pipe ends (stub-outs)"));
+                    if (item.StubOutFlows.Count == 0)
+                    {
+                        panel.Children.Add(Ui.Note("No open pipe ends were found. Capped ends are excluded."));
+                    }
+                    else
+                    {
+                        foreach (StubOutFlowInput input in item.StubOutFlows)
+                            panel.Children.Add(BuildStubOutFlowRow(item, input));
+                    }
+                }
             }
 
             return new ScrollViewer
             {
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                MaxHeight = 150,
+                MaxHeight = 230,
                 Content = panel
             };
+        }
+
+        private static TextBlock SectionLabel(string text)
+        {
+            return new TextBlock
+            {
+                Text = text,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Brushes.DimGray,
+                Margin = new Thickness(12, 4, 0, 0)
+            };
+        }
+
+        private UIElement BuildSourceFlowRow(EquipmentItem item, SourceConnectorFlowInput input)
+        {
+            var row = CreateFlowInputRow(input.Name, FormatFlow(input.FlowM3s), input.FlowSource, null);
+            _sourceFlowEditors.Add(new SourceFlowEditor
+            {
+                Equipment = item,
+                Input = input,
+                Box = row.Item1,
+                Unit = row.Item2
+            });
+            row.Item1.TextChanged += OnFlowInputChanged;
+            return row.Item3;
+        }
+
+        private UIElement BuildStubOutFlowRow(EquipmentItem item, StubOutFlowInput input)
+        {
+            var showButton = new Button
+            {
+                Content = "Show in Revit",
+                ToolTip = "Select and zoom to this open pipe connector in the active view.",
+                MinWidth = 92,
+                Padding = new Thickness(6, 3, 6, 3),
+                Margin = new Thickness(8, 1, 0, 1),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            showButton.Click += delegate { HighlightStubOut(input); };
+
+            var row = CreateFlowInputRow(input.Name, FormatFlow(input.FlowM3s), "Demand required", showButton);
+            row.Item1.GotKeyboardFocus += delegate { HighlightStubOut(input); };
+            row.Item1.TextChanged += OnFlowInputChanged;
+            _stubOutFlowEditors.Add(new StubOutFlowEditor
+            {
+                Equipment = item,
+                Input = input,
+                Box = row.Item1,
+                Unit = row.Item2
+            });
+            return row.Item3;
+        }
+
+        private Tuple<TextBox, TextBlock, UIElement> CreateFlowInputRow(string label, string flow, string source, UIElement action)
+        {
+            var row = new Grid { Margin = new Thickness(12, 0, 0, 0) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(115) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(210) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var name = new TextBlock
+            {
+                Text = label,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0)
+            };
+            Grid.SetColumn(name, 0);
+            row.Children.Add(name);
+
+            TextBox box = Ui.TextBox(flow, 100);
+            box.HorizontalAlignment = HorizontalAlignment.Stretch;
+            Grid.SetColumn(box, 1);
+            row.Children.Add(box);
+
+            TextBlock unit = Ui.Unit(UnitConverter.Symbol(_settings.FlowUnit));
+            Grid.SetColumn(unit, 2);
+            row.Children.Add(unit);
+
+            var note = new TextBlock
+            {
+                Text = source,
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = Brushes.DimGray,
+                Margin = new Thickness(12, 0, 0, 0)
+            };
+            Grid.SetColumn(note, 3);
+            row.Children.Add(note);
+
+            if (action != null)
+            {
+                Grid.SetColumn(action, 4);
+                row.Children.Add(action);
+            }
+
+            return Tuple.Create(box, unit, (UIElement)row);
         }
 
         private UIElement BuildRuleSetRow()
@@ -374,9 +488,11 @@ namespace MepResizer.Revit.UI
 
         // ---- state --------------------------------------------------------------------
 
-        private string FormatFlow(double flowM3s)
+        private string FormatFlow(double? flowM3s)
         {
-            return UnitConverter.FormatNumber(UnitConverter.FlowFromSi(flowM3s, _settings.FlowUnit), 4);
+            return flowM3s.HasValue
+                ? UnitConverter.FormatNumber(UnitConverter.FlowFromSi(flowM3s.Value, _settings.FlowUnit), 4)
+                : string.Empty;
         }
 
         private RuleSet SelectedRules()
@@ -482,32 +598,131 @@ namespace MepResizer.Revit.UI
             _ruleSetBox.SelectedIndex = index >= 0 ? index : (_settings.RuleSets.Count > 0 ? 0 : -1);
             SyncDuctOptions();
 
-            // The flow boxes follow the unit chosen in the settings.
-            for (int i = 0; i < _items.Count; i++)
+            // Keep the connector and stub-out fields in the selected display unit.
+            string unit = UnitConverter.Symbol(_settings.FlowUnit);
+            foreach (SourceFlowEditor editor in _sourceFlowEditors)
             {
-                _flowBoxes[i].Text = FormatFlow(_items[i].FlowM3s);
-                _flowUnits[i].Text = UnitConverter.Symbol(_settings.FlowUnit);
+                editor.Box.Text = FormatFlow(editor.Input.FlowM3s);
+                editor.Unit.Text = unit;
             }
+
+            foreach (StubOutFlowEditor editor in _stubOutFlowEditors)
+            {
+                editor.Box.Text = FormatFlow(editor.Input.FlowM3s);
+                editor.Unit.Text = unit;
+            }
+        }
+
+        private void OnFlowInputChanged(object sender, TextChangedEventArgs e)
+        {
+            if (_report == null) return;
+
+            _report = null;
+            _applyButton.IsEnabled = false;
+            _exportButton.IsEnabled = false;
+            _details.Text = "Flow inputs changed. Press Calculate (Step 2) to refresh the sizing results.";
+        }
+
+        private bool TryReadFlow(TextBox box, string label, out double flowM3s)
+        {
+            double value;
+            if (!UnitConverter.TryParseNumber(box.Text, out value) ||
+                double.IsNaN(value) || double.IsInfinity(value) || value < 0.0)
+            {
+                MessageBox.Show("Enter a non-negative flow for " + label + ". Zero is allowed.",
+                    Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+                box.Focus();
+                box.SelectAll();
+                flowM3s = 0.0;
+                return false;
+            }
+
+            flowM3s = UnitConverter.FlowToSi(value, _settings.FlowUnit);
+            return true;
         }
 
         private bool ReadFlows()
         {
-            for (int i = 0; i < _items.Count; i++)
+            foreach (SourceFlowEditor editor in _sourceFlowEditors)
             {
-                double value;
-                if (!UnitConverter.TryParseNumber(_flowBoxes[i].Text, out value) || value < 0.0)
-                {
-                    MessageBox.Show("The flow of \"" + _items[i].Name + "\" is not a number.",
-                        Title, MessageBoxButton.OK, MessageBoxImage.Warning);
-                    _flowBoxes[i].Focus();
-                    _flowBoxes[i].SelectAll();
+                double flowM3s;
+                if (!TryReadFlow(editor.Box, editor.Equipment.Name + " — " + editor.Input.Name, out flowM3s))
                     return false;
+                editor.Input.FlowM3s = flowM3s;
+            }
+
+            foreach (StubOutFlowEditor editor in _stubOutFlowEditors)
+            {
+                double flowM3s;
+                if (!TryReadFlow(editor.Box, editor.Equipment.Name + " — " + editor.Input.Name, out flowM3s))
+                    return false;
+                editor.Input.FlowM3s = flowM3s;
+            }
+
+            foreach (EquipmentItem item in _items)
+            {
+                double outletFlow = 0.0;
+                double inletFlow = 0.0;
+
+                foreach (SourceConnectorFlowInput input in item.SourceFlows)
+                {
+                    double flow = input.FlowM3s.GetValueOrDefault();
+                    if (input.Direction == PortDirection.In) inletFlow += flow;
+                    else outletFlow += flow;
                 }
 
-                _items[i].FlowM3s = UnitConverter.FlowToSi(value, _settings.FlowUnit);
+                // Supply and return connectors represent the same overall equipment duty;
+                // do not add the two sides together.
+                item.FlowM3s = Math.Max(outletFlow, inletFlow);
             }
 
             return true;
+        }
+
+        private void HighlightStubOut(StubOutFlowInput input)
+        {
+            if (input == null) return;
+
+            try
+            {
+                UIDocument uidoc = _uiApplication.ActiveUIDocument;
+                if (uidoc == null) return;
+
+                Element element = uidoc.Document.GetElement(input.ElementId);
+                if (element == null) return;
+
+                uidoc.ShowElements(input.ElementId);
+                uidoc.Selection.SetElementIds(new List<ElementId> { input.ElementId });
+
+                if (input.Origin != null)
+                {
+                    try
+                    {
+                        View activeView = uidoc.ActiveView;
+                        UIView activeUiView = uidoc.GetOpenUIViews()
+                            .FirstOrDefault(view => view.ViewId == activeView.Id);
+                        if (activeUiView != null)
+                        {
+                            double halfSpan = RevitUnits.ToFeet(0.5);
+                            XYZ right = activeView.RightDirection.Multiply(halfSpan);
+                            XYZ up = activeView.UpDirection.Multiply(halfSpan);
+                            XYZ lowerLeft = input.Origin.Subtract(right).Subtract(up);
+                            XYZ upperRight = input.Origin.Add(right).Add(up);
+                            activeUiView.ZoomAndCenterRectangle(lowerLeft, upperRight);
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // Keep the element selected if the active view cannot zoom to a connector point.
+                    }
+                }
+
+                uidoc.RefreshActiveView();
+            }
+            catch (Exception)
+            {
+                // The flow editor remains usable if the current view cannot show the element.
+            }
         }
 
         private void Analyze()
@@ -754,7 +969,7 @@ namespace MepResizer.Revit.UI
             ApplySummary summary;
             try
             {
-                summary = _service.Apply(_report, _items);
+                summary = _service.Apply(_report);
             }
             catch (Exception ex)
             {
@@ -776,10 +991,6 @@ namespace MepResizer.Revit.UI
                     (_ducts
                         ? " duct(s) received the Design Air Flow, Air Velocity and Air Pressure Loss parameters."
                         : " pipe(s) received the Design Flow, Velocity and Head Loss parameters."));
-
-            if (summary.FlowsStored > 0)
-                text.AppendLine(summary.FlowsStored.ToString(CultureInfo.CurrentCulture) +
-                    " equipment flow value(s) stored in the family.");
 
             if (summary.Messages.Count > 0)
             {

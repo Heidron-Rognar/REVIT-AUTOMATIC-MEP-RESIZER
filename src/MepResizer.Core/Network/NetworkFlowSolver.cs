@@ -9,7 +9,7 @@ namespace MepResizer.Core.Network
     {
         None = 0,
 
-        /// <summary>Sum of the known equipment flows beyond the pipe.</summary>
+        /// <summary>Sum of the known equipment flows and stub-out demands beyond the pipe.</summary>
         DownstreamEquipment = 1,
 
         /// <summary>Equipment flow minus what is already accounted for on the equipment side.</summary>
@@ -54,8 +54,8 @@ namespace MepResizer.Core.Network
     }
 
     /// <summary>
-    /// Works out the design flow in every pipe of a network from the flow configured on the
-    /// root equipment and the flows of the other equipment connected to it.
+    /// Works out the design flow in every pipe of a network from the flow assigned to each
+    /// root connector and the flows of connected equipment and open stub-out demands.
     ///
     /// The pipework is treated as a tree. Each connector of the root equipment feeds its own
     /// branch of the network (for example a supply side and a return side). For every pipe,
@@ -111,14 +111,12 @@ namespace MepResizer.Core.Network
                 if (terminal.NodeIndex < 0 || terminal.NodeIndex >= count) continue;
                 if (!IsPassThrough(graph.Nodes[terminal.NodeIndex].Kind)) continue;
 
-                if (terminal.Kind == TerminalKind.Equipment &&
-                    terminal.FlowM3s.HasValue && terminal.FlowM3s.Value > 0.0)
+                if (terminal.FlowM3s.HasValue && terminal.FlowM3s.Value >= 0.0)
                 {
                     double q = terminal.FlowM3s.Value;
                     // Equipment that feeds the run (an Out connector) supplies flow; everything
-                    // else is taken to draw its design flow from the run. For a single piece of
-                    // equipment the direction does not change the magnitude of the flow in the
-                    // pipe leading to it.
+                    // else is taken to draw its design flow from the run. An open stub-out gets
+                    // an In direction when its user-entered demand is applied.
                     if (terminal.Direction == PortDirection.Out) source[terminal.NodeIndex] += q;
                     else sink[terminal.NodeIndex] += q;
                 }
@@ -218,6 +216,9 @@ namespace MepResizer.Core.Network
             // that, for example, a supply side and a return side stay independent.
             var branchSource = new double[edgeCount];
             var branchSink = new double[edgeCount];
+            var branchRootFlow = new double[edgeCount];
+            var branchHasRootFlow = new bool[edgeCount];
+            bool hasUnknownFeedingFlow = false;
 
             for (int i = 0; i < edgeCount; i++)
             {
@@ -232,22 +233,39 @@ namespace MepResizer.Core.Network
                 int other = aIsRoot ? edge.NodeB : edge.NodeA;
                 bool isBranchEdge = other != root && parent[other] == root && parentEdge[other] == i;
 
-                if (aIsRoot) AddRootContribution(graph, isBranchEdge ? i : -1, edge.PortA, rootFlow, branchSource, branchSink, source, sink);
-                if (bIsRoot) AddRootContribution(graph, isBranchEdge ? i : -1, edge.PortB, rootFlow, branchSource, branchSink, source, sink);
+                if (aIsRoot)
+                {
+                    if (RootPortFeeds(graph, edge.PortA) && !HasRootPortFlow(graph, edge.PortA))
+                        hasUnknownFeedingFlow = true;
+
+                    double portFlow = FlowForRootPort(graph, edge.PortA, rootFlow);
+                    AddRootContribution(graph, isBranchEdge ? i : -1, edge.PortA, portFlow,
+                        branchSource, branchSink, branchRootFlow, branchHasRootFlow, source, sink);
+                }
+
+                if (bIsRoot)
+                {
+                    if (RootPortFeeds(graph, edge.PortB) && !HasRootPortFlow(graph, edge.PortB))
+                        hasUnknownFeedingFlow = true;
+
+                    double portFlow = FlowForRootPort(graph, edge.PortB, rootFlow);
+                    AddRootContribution(graph, isBranchEdge ? i : -1, edge.PortB, portFlow,
+                        branchSource, branchSink, branchRootFlow, branchHasRootFlow, source, sink);
+                }
             }
 
-            // Several feeding connectors mean several runs leaving the equipment; the split
-            // between them cannot be known from the equipment flow alone.
+            // When several feeding connectors exist and any lacks its own flow, each affected
+            // run falls back to the equipment total; report that the split is uncertain.
             int feedingBranches = 0;
             for (int i = 0; i < edgeCount; i++)
             {
                 if (branchSource[i] > 0.0) feedingBranches++;
             }
 
-            if (feedingBranches > 1 && rootFlow > 0.0)
+            if (feedingBranches > 1 && hasUnknownFeedingFlow)
             {
                 solution.Warnings.Add(string.Format(CultureInfo.InvariantCulture,
-                    "The equipment feeds {0} separate runs. The split between them is not known, so each run was sized for the full equipment flow.",
+                    "The equipment feeds {0} separate runs and at least one connector flow is missing. A full equipment flow was assumed for any such run; enter connector flows to resolve the split.",
                     feedingBranches));
             }
 
@@ -334,7 +352,10 @@ namespace MepResizer.Core.Network
                 }
                 else
                 {
-                    edgeFlow[i] = rootFlow;
+                    int branch = branchEdge[child];
+                    edgeFlow[i] = branch >= 0 && branchHasRootFlow[branch]
+                        ? branchRootFlow[branch]
+                        : rootFlow;
                     edgeBasis[i] = FlowBasis.AssumedSourceFlow;
                 }
             }
@@ -377,7 +398,7 @@ namespace MepResizer.Core.Network
                         {
                             mismatchCount++;
                             solution.Warnings.Add(string.Format(CultureInfo.InvariantCulture,
-                                "{0}: the equipment flow and the connected equipment flows disagree; the larger value was used.",
+                                "{0}: the source flow and the downstream equipment or stub-out demands disagree; the larger value was used.",
                                 Describe(node)));
                         }
                     }
@@ -400,7 +421,7 @@ namespace MepResizer.Core.Network
                 };
             }
 
-            if (rootFlow <= 0.0)
+            if (rootFlow <= 0.0 && totalSource <= 0.0 && totalSink <= 0.0)
             {
                 solution.Warnings.Add("The equipment flow is zero, so no pipe carries any flow.");
             }
@@ -429,7 +450,7 @@ namespace MepResizer.Core.Network
             if (mismatchCount > 0)
             {
                 solution.Warnings.Add(string.Format(CultureInfo.InvariantCulture,
-                    "{0} pipe(s) have a flow mismatch between the equipment and the connected equipment.", mismatchCount));
+                    "{0} pipe(s) have a flow mismatch between the source connector and downstream equipment or stub-out demands.", mismatchCount));
             }
 
             return solution;
@@ -440,6 +461,27 @@ namespace MepResizer.Core.Network
             return kind != NodeKind.Equipment;
         }
 
+        private static bool HasRootPortFlow(NetworkGraph graph, int portIndex)
+        {
+            if (portIndex < 0 || portIndex >= graph.Nodes[graph.RootIndex].Ports.Count) return false;
+            double? flow = graph.Nodes[graph.RootIndex].Ports[portIndex].FlowM3s;
+            return flow.HasValue && flow.Value >= 0.0;
+        }
+
+        private static bool RootPortFeeds(NetworkGraph graph, int portIndex)
+        {
+            PortDirection direction = PortDirection.Out;
+            if (portIndex >= 0 && portIndex < graph.Nodes[graph.RootIndex].Ports.Count)
+                direction = graph.Nodes[graph.RootIndex].Ports[portIndex].Direction;
+            return direction != PortDirection.In;
+        }
+
+        private static double FlowForRootPort(NetworkGraph graph, int portIndex, double fallbackFlow)
+        {
+            if (!HasRootPortFlow(graph, portIndex)) return fallbackFlow;
+            return Math.Abs(graph.Nodes[graph.RootIndex].Ports[portIndex].FlowM3s.Value);
+        }
+
         private static void AddRootContribution(
             NetworkGraph graph,
             int branchEdgeIndex,
@@ -447,6 +489,8 @@ namespace MepResizer.Core.Network
             double rootFlow,
             double[] branchSource,
             double[] branchSink,
+            double[] branchRootFlow,
+            bool[] branchHasRootFlow,
             double[] source,
             double[] sink)
         {
@@ -459,6 +503,8 @@ namespace MepResizer.Core.Network
 
             if (branchEdgeIndex >= 0)
             {
+                branchRootFlow[branchEdgeIndex] += rootFlow;
+                branchHasRootFlow[branchEdgeIndex] = true;
                 if (feeds) branchSource[branchEdgeIndex] += rootFlow;
                 else branchSink[branchEdgeIndex] += rootFlow;
             }
@@ -533,9 +579,9 @@ namespace MepResizer.Core.Network
             switch (basis)
             {
                 case FlowBasis.DownstreamEquipment:
-                    return "Sum of the connected equipment flows beyond this pipe";
+                    return "Sum of connected equipment flows and stub-out demands beyond this pipe";
                 case FlowBasis.UpstreamBalance:
-                    return "Equipment flow minus the flow already accounted for on the equipment side";
+                    return "Source connector flow minus the flow already accounted for on the equipment side";
                 case FlowBasis.AssumedSourceFlow:
                     return "No flow data on either side; the equipment flow was assumed";
                 case FlowBasis.LoopConservative:

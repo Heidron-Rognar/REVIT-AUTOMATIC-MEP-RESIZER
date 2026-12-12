@@ -13,18 +13,9 @@ namespace MepResizer.Revit
 
         /// <summary>Human-readable description of the source.</summary>
         public string Source { get; set; }
-
-        /// <summary>
-        /// The instance parameter the value was read from, when it can also be written back.
-        /// Null for connector flows, type parameters and read-only parameters.
-        /// </summary>
-        public Parameter Parameter { get; set; }
-
-        /// <summary>True when the parameter holds a plain number that is read in the display unit.</summary>
-        public bool UsesDisplayUnit { get; set; }
     }
 
-    /// <summary>Reads and writes the design flow of a piece of equipment.</summary>
+    /// <summary>Reads equipment design flow from configured parameters or connector calculations.</summary>
     internal static class FlowReader
     {
         public static FlowReading Read(Element element, ResizerSettings settings, Document doc)
@@ -55,7 +46,7 @@ namespace MepResizer.Revit
                     };
                 }
 
-                return FromParameter(named, element, settings, "Parameter \"" + name + "\"");
+                return FromParameter(named, settings, "Parameter \"" + name + "\"");
             }
 
             // Built-in flow: what the connectors carry. The flow leaving the equipment is
@@ -110,46 +101,9 @@ namespace MepResizer.Revit
             }
 
             if (best != null)
-                return FromParameter(best, element, settings, "Parameter \"" + best.Definition.Name + "\"");
+                return FromParameter(best, settings, "Parameter \"" + best.Definition.Name + "\"");
 
             return new FlowReading { FlowM3s = null, Source = "No flow value was found" };
-        }
-
-        /// <summary>
-        /// Stores a design flow in the parameter it was read from. Returns false when the
-        /// parameter cannot hold the value.
-        /// </summary>
-        public static bool Write(Parameter parameter, bool usesDisplayUnit, double flowM3s, ResizerSettings settings)
-        {
-            if (parameter == null || parameter.IsReadOnly) return false;
-
-            try
-            {
-                switch (parameter.StorageType)
-                {
-                    case StorageType.Double:
-                        parameter.Set(usesDisplayUnit
-                            ? UnitConverter.FlowFromSi(flowM3s, settings.FlowUnit)
-                            : RevitUnits.FlowToInternal(flowM3s));
-                        return true;
-
-                    case StorageType.Integer:
-                        if (!usesDisplayUnit) return false;
-                        parameter.Set((int)Math.Round(UnitConverter.FlowFromSi(flowM3s, settings.FlowUnit)));
-                        return true;
-
-                    case StorageType.String:
-                        parameter.Set(UnitConverter.FormatNumber(UnitConverter.FlowFromSi(flowM3s, settings.FlowUnit), 4));
-                        return true;
-
-                    default:
-                        return false;
-                }
-            }
-            catch (Exception)
-            {
-                return false;
-            }
         }
 
         private static Parameter FindParameter(Element element, string name, Document doc)
@@ -171,13 +125,9 @@ namespace MepResizer.Revit
             return null;
         }
 
-        private static FlowReading FromParameter(Parameter parameter, Element element, ResizerSettings settings, string source)
+        private static FlowReading FromParameter(Parameter parameter, ResizerSettings settings, string source)
         {
             var reading = new FlowReading { Source = source, FlowM3s = null };
-
-            bool isInstance = parameter.Element != null && parameter.Element.Id == element.Id;
-            if (isInstance && !parameter.IsReadOnly)
-                reading.Parameter = parameter;
 
             if (!parameter.HasValue) return reading;
 
@@ -190,12 +140,10 @@ namespace MepResizer.Revit
 
                 case StorageType.Integer:
                     value = parameter.AsInteger();
-                    reading.UsesDisplayUnit = true;
                     break;
 
                 case StorageType.String:
                     if (!UnitConverter.TryParseNumber(parameter.AsString(), out value)) return reading;
-                    reading.UsesDisplayUnit = true;
                     break;
 
                 default:
@@ -210,9 +158,7 @@ namespace MepResizer.Revit
                     return reading;
                 }
 
-                // A plain number: the user is expected to enter it in the flow unit shown
-                // in the dialog.
-                reading.UsesDisplayUnit = true;
+                // A plain number is interpreted in the flow unit shown in the dialog.
             }
 
             reading.FlowM3s = UnitConverter.FlowToSi(value, settings.FlowUnit);
