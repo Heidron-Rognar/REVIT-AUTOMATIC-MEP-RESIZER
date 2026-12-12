@@ -8,48 +8,149 @@ using MepResizer.Core.Sizing;
 
 namespace MepResizer.Revit
 {
-    /// <summary>One piece of equipment the sizing starts from, as shown in the dialog.</summary>
-    public sealed class EquipmentItem
+    /// <summary>An editable design flow for one connected connector on the selected equipment.</summary>
+    public sealed class SourceConnectorFlowInput
     {
-        internal EquipmentItem(Element element, string name, string typeName, FlowReading reading, int connectedPipes)
+        internal SourceConnectorFlowInput(NetworkPort port, double? fallbackFlowM3s, string fallbackSource)
         {
-            Element = element;
-            Name = name;
-            TypeName = typeName;
-            FlowSource = reading.Source;
-            ConnectedPipes = connectedPipes;
-            Reading = reading;
+            Key = port.Key;
+            Name = port.Name;
+            Direction = port.Direction;
+            InitialFlowM3s = port.FlowM3s;
+            FlowSource = port.FlowM3s.HasValue ? "Revit-calculated connector flow" : "No connector flow available";
 
-            if (reading.FlowM3s.HasValue && reading.FlowM3s.Value > 0.0)
+            // A family-level flow can be used as a convenience only when there is one connected
+            // connector. It is never copied to every connector, where it could be double-counted.
+            if (!InitialFlowM3s.HasValue && fallbackFlowM3s.HasValue &&
+                fallbackFlowM3s.Value >= 0.0 &&
+                !double.IsNaN(fallbackFlowM3s.Value) && !double.IsInfinity(fallbackFlowM3s.Value))
             {
-                InitialFlowM3s = reading.FlowM3s.Value;
-                FlowIsKnown = true;
+                InitialFlowM3s = fallbackFlowM3s;
+                FlowSource = fallbackSource ?? "Revit equipment flow";
             }
 
             FlowM3s = InitialFlowM3s;
         }
 
-        public Element Element { get; private set; }
-
+        public string Key { get; private set; }
         public string Name { get; private set; }
-
-        public string TypeName { get; private set; }
-
-        /// <summary>Where the flow value came from.</summary>
+        public PortDirection Direction { get; private set; }
+        public double? InitialFlowM3s { get; private set; }
         public string FlowSource { get; private set; }
+        public double? FlowM3s { get; set; }
+    }
 
-        /// <summary>Number of pipes attached directly to the equipment's connectors.</summary>
+    /// <summary>A required design demand for a physically open pipe connector.</summary>
+    public sealed class StubOutFlowInput
+    {
+        internal StubOutFlowInput(NetworkTerminal terminal, Element element, XYZ origin)
+        {
+            Key = terminal.Key;
+            Name = terminal.Name;
+            ElementId = element.Id;
+            Origin = origin;
+            FlowM3s = null;
+        }
+
+        public string Key { get; private set; }
+        public string Name { get; private set; }
+        public ElementId ElementId { get; private set; }
+        public XYZ Origin { get; private set; }
+        public double? FlowM3s { get; set; }
+    }
+
+    /// <summary>One piece of equipment the sizing starts from, as shown in the dialog.</summary>
+    public sealed class EquipmentItem
+    {
+        internal EquipmentItem(
+            Element element,
+            string name,
+            string typeName,
+            FlowReading reading,
+            int connectedPipes,
+            NetworkGraph graph,
+            bool graphTruncated,
+            Document document)
+        {
+            Element = element;
+            Name = name;
+            TypeName = typeName;
+            ConnectedPipes = connectedPipes;
+            FlowM3s = reading.FlowM3s.HasValue && reading.FlowM3s.Value > 0.0
+                ? reading.FlowM3s.Value
+                : 0.0;
+            PreparedGraph = graph;
+            PreparedGraphTruncated = graphTruncated;
+
+            SourceFlows = new List<SourceConnectorFlowInput>();
+            StubOutFlows = new List<StubOutFlowInput>();
+
+            var connectedRootPorts = new HashSet<int>();
+            foreach (NetworkEdge edge in graph.Edges)
+            {
+                if (edge.NodeA == graph.RootIndex) connectedRootPorts.Add(edge.PortA);
+                if (edge.NodeB == graph.RootIndex) connectedRootPorts.Add(edge.PortB);
+            }
+
+            int connectedPortCount = connectedRootPorts.Count;
+            foreach (NetworkPort port in graph.Root.Ports)
+            {
+                if (!connectedRootPorts.Contains(port.Index)) continue;
+
+                double? fallback = connectedPortCount == 1 ? reading.FlowM3s : (double?)null;
+                SourceFlows.Add(new SourceConnectorFlowInput(port, fallback, reading.Source));
+            }
+
+            foreach (NetworkTerminal terminal in graph.Terminals)
+            {
+                if (!terminal.IsOpenPipeEnd) continue;
+                Element terminalElement = document.GetElement(graph.Nodes[terminal.NodeIndex].Key);
+                if (terminalElement != null)
+                {
+                    XYZ origin = FindConnectorOrigin(terminalElement, terminal.Key);
+                    StubOutFlows.Add(new StubOutFlowInput(terminal, terminalElement, origin));
+                }
+            }
+        }
+
+        private static XYZ FindConnectorOrigin(Element element, string key)
+        {
+            if (element == null || string.IsNullOrEmpty(key)) return null;
+
+            ConnectorManager manager = ConnectorHelper.GetConnectorManager(element);
+            if (manager == null) return null;
+
+            foreach (Connector connector in manager.Connectors)
+            {
+                if (connector == null) continue;
+                if (!string.Equals(NetworkBuilder.PortKey(element, connector), key, StringComparison.Ordinal)) continue;
+
+                try
+                {
+                    return connector.Origin;
+                }
+                catch (Exception)
+                {
+                    return null;
+                }
+            }
+
+            return null;
+        }
+
+        public Element Element { get; private set; }
+        public string Name { get; private set; }
+        public string TypeName { get; private set; }
         public int ConnectedPipes { get; private set; }
 
-        /// <summary>Flow read from the model, in m3/s (0 when none was found).</summary>
-        public double InitialFlowM3s { get; private set; }
-
-        public bool FlowIsKnown { get; private set; }
-
-        /// <summary>Flow to size for, in m3/s. The dialog replaces it with what the user typed.</summary>
+        /// <summary>Overall flow used by the sizing engine, derived from the connector inputs.</summary>
         public double FlowM3s { get; set; }
 
-        internal FlowReading Reading { get; private set; }
+        public IList<SourceConnectorFlowInput> SourceFlows { get; private set; }
+        public IList<StubOutFlowInput> StubOutFlows { get; private set; }
+
+        internal NetworkGraph PreparedGraph { get; set; }
+        internal bool PreparedGraphTruncated { get; private set; }
     }
 
     /// <summary>What happened when the results were written to the model.</summary>
@@ -67,8 +168,6 @@ namespace MepResizer.Revit
         public int ParametersWritten { get; internal set; }
 
         public int ParametersFailed { get; internal set; }
-
-        public int FlowsStored { get; internal set; }
 
         public int FittingsResized { get; internal set; }
 
@@ -127,17 +226,23 @@ namespace MepResizer.Revit
             Element type = _doc.GetElement(equipment.GetTypeId());
             if (type != null) typeName = type.Name;
 
+            var builder = new NetworkBuilder(_doc, _settings, _revitDomain);
+            NetworkGraph graph = builder.Build(equipment);
+
             return new EquipmentItem(
                 equipment,
                 ElementHelper.Describe(equipment),
                 typeName,
                 reading,
-                ElementHelper.CountConnectedCurves(equipment, _revitDomain));
+                ElementHelper.CountConnectedCurves(equipment, _revitDomain),
+                graph,
+                builder.Truncated,
+                _doc);
         }
 
         /// <summary>
-        /// Sizes the pipework or ductwork of every equipment item with a flow. The reports
-        /// are combined into one; a pipe or duct reached from two equipment items keeps the
+        /// Sizes the pipework or ductwork of every equipment item with a source flow or
+        /// stub-out demand. The reports are combined into one; a pipe or duct reached from two equipment items keeps the
         /// larger design flow.
         /// </summary>
         public SizingReport Analyze(IList<EquipmentItem> items, RuleSet rules)
@@ -155,14 +260,34 @@ namespace MepResizer.Revit
             {
                 if (item == null) continue;
 
-                if (!(item.FlowM3s > 0.0))
+                bool hasFlow = item.FlowM3s > 0.0;
+                foreach (StubOutFlowInput stubOut in item.StubOutFlows)
                 {
-                    notes.Add(item.Name + ": no flow was entered, so its " + work + " was not sized.");
+                    if (stubOut.FlowM3s.HasValue && stubOut.FlowM3s.Value > 0.0)
+                    {
+                        hasFlow = true;
+                        break;
+                    }
+                }
+
+                if (!hasFlow)
+                {
+                    notes.Add(item.Name + ": no positive source flow or stub-out demand was entered, so its " + work + " was not sized.");
                     continue;
                 }
 
-                var builder = new NetworkBuilder(_doc, _settings, _revitDomain);
-                NetworkGraph graph = builder.Build(item.Element);
+                NetworkGraph graph = item.PreparedGraph;
+                bool truncated = item.PreparedGraphTruncated;
+                if (graph != null)
+                {
+                    item.PreparedGraph = null;
+                }
+                else
+                {
+                    var builder = new NetworkBuilder(_doc, _settings, _revitDomain);
+                    graph = builder.Build(item.Element);
+                    truncated = builder.Truncated;
+                }
 
                 if (graph.Nodes.Count <= 1)
                 {
@@ -170,7 +295,9 @@ namespace MepResizer.Revit
                     continue;
                 }
 
-                if (builder.Truncated)
+                ApplyFlowInputs(graph, item);
+
+                if (truncated)
                     notes.Add(item.Name + ": the connected " + work + " is very large; only the first part was analysed.");
 
                 reports.Add(IsHvac
@@ -183,12 +310,47 @@ namespace MepResizer.Revit
             return merged;
         }
 
+        private static void ApplyFlowInputs(NetworkGraph graph, EquipmentItem item)
+        {
+            var sourceByKey = new Dictionary<string, SourceConnectorFlowInput>(StringComparer.Ordinal);
+            foreach (SourceConnectorFlowInput input in item.SourceFlows)
+            {
+                if (input == null || string.IsNullOrEmpty(input.Key)) continue;
+                sourceByKey[input.Key] = input;
+            }
+
+            foreach (NetworkPort port in graph.Root.Ports)
+            {
+                SourceConnectorFlowInput input;
+                if (string.IsNullOrEmpty(port.Key) || !sourceByKey.TryGetValue(port.Key, out input)) continue;
+                if (input.FlowM3s.HasValue) port.FlowM3s = input.FlowM3s;
+            }
+
+            var stubOutByKey = new Dictionary<string, StubOutFlowInput>(StringComparer.Ordinal);
+            foreach (StubOutFlowInput input in item.StubOutFlows)
+            {
+                if (input == null || string.IsNullOrEmpty(input.Key)) continue;
+                stubOutByKey[input.Key] = input;
+            }
+
+            foreach (NetworkTerminal terminal in graph.Terminals)
+            {
+                if (!terminal.IsOpenPipeEnd || string.IsNullOrEmpty(terminal.Key)) continue;
+
+                StubOutFlowInput input;
+                if (!stubOutByKey.TryGetValue(terminal.Key, out input) || !input.FlowM3s.HasValue) continue;
+
+                terminal.FlowM3s = input.FlowM3s;
+                terminal.Direction = PortDirection.In;
+            }
+        }
+
         /// <summary>
         /// Applies the ticked results: resizes the pipes or ducts, switches the fittings,
-        /// valves, dampers and air terminals to their new type, writes the shared parameters
-        /// and stores edited equipment flows back in their parameter.
+        /// valves, dampers and air terminals to their new type, and writes the shared parameters.
+        /// Flow inputs are used for this sizing run only and are not written to family parameters.
         /// </summary>
-        public ApplySummary Apply(SizingReport report, IList<EquipmentItem> items)
+        public ApplySummary Apply(SizingReport report)
         {
             if (report == null) throw new ArgumentNullException(nameof(report));
 
@@ -245,8 +407,6 @@ namespace MepResizer.Revit
                 {
                     if (result.CanApply) ResizeFitting(result, summary);
                 }
-
-                if (items != null) StoreFlows(items, summary);
 
                 transaction.Commit();
             }
@@ -467,25 +627,5 @@ namespace MepResizer.Revit
             return UnitConverter.FormatWithUnit(UnitConverter.LengthFromSi(sizeM, unit), 1, UnitConverter.Symbol(unit));
         }
 
-        private void StoreFlows(IList<EquipmentItem> items, ApplySummary summary)
-        {
-            foreach (EquipmentItem item in items)
-            {
-                if (item == null || !item.FlowIsKnown) continue;
-                if (Math.Abs(item.FlowM3s - item.InitialFlowM3s) <= 1e-12) continue;
-
-                Parameter parameter = item.Reading.Parameter;
-                if (parameter == null) continue;
-
-                if (FlowReader.Write(parameter, item.Reading.UsesDisplayUnit, item.FlowM3s, _settings))
-                {
-                    summary.FlowsStored++;
-                }
-                else
-                {
-                    summary.Messages.Add(item.Name + ": the flow could not be stored in its parameter.");
-                }
-            }
-        }
     }
 }

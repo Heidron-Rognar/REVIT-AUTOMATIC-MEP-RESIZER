@@ -1,8 +1,8 @@
 # MEP Resizer
 
-A Revit add-in that sizes the pipes and the ducts connected to a piece of equipment from the equipment's design flow.
+A Revit add-in that sizes the pipes and ducts connected to equipment from connector flows and downstream demands.
 
-You pick the equipment, confirm or type its flow, and the add-in works out the flow in every connected pipe or duct, chooses a size for each from your sizing rules, shows the result, and on request resizes them and records the design flow, the velocity and the pressure loss in shared parameters on every pipe and duct.
+You pick the equipment, review or enter a flow for each connected inlet or outlet connector, and set the required flow at any open, uncapped pipe end (a stub-out). Revit-calculated connector flows are prefilled when available. The add-in calculates each connected pipe or duct from those inputs and your sizing rules, shows the proposed sizes, and on request applies them and records design flow, velocity and pressure loss in shared parameters on the pipes and ducts. Flow inputs are temporary for that sizing run; they are not written to family parameters.
 
 ## Supported Revit versions
 
@@ -105,22 +105,23 @@ The **General** tab holds the unit system (SI or Imperial), the flow unit, the n
 ### 2. Size Pipes
 
 1. Select one or more family instances with piping connectors (or pick them when prompted).
-2. The dialog lists them with the flow read from the model. Type a value to override it.
-3. Choose a rule set and press **Calculate**.
-4. The **Pipes** tab shows every pipe: length, design flow, current size, proposed size, velocity, head loss and status. Pipes that can be resized are ticked. Flexible pipes are followed and reported, but never resized.
-5. The **Fittings and valves** tab lists every inline item on the runs, with its current size, the size it must take, the type it will switch to, its pressure loss and its status. An item is ticked only when a pipe it sits between is ticked.
-6. The **Pressure loss** tab is the pressure loss report: every run from the equipment to an end, item by item, with the total and the limit.
-7. **Apply** resizes the ticked pipes, switches the ticked fittings and valves to their new type, and writes the shared parameters. **Export CSV...** saves the report (pipes, fittings, run totals and run items).
+2. In **Step 1**, enter a flow for each connected equipment connector. Revit-calculated connector flows are prefilled when available; every connector value is editable.
+3. Enter the required demand for each **open, uncapped pipe end**. Use **Show in Revit** or focus its field to select and zoom to the pipe ending there. A cap connected to the pipe is not shown as a demand.
+4. Choose a rule set and press **Calculate (Step 2)**.
+5. The **Pipes** tab shows every pipe: length, design flow, current size, proposed size, velocity, head loss and status. Pipes that can be resized are ticked. Flexible pipes are followed and reported, but never resized.
+6. The **Fittings and valves** tab lists every inline item on the runs, with its current size, the size it must take, the type it will switch to, its pressure loss and its status. An item is ticked only when a pipe it sits between is ticked.
+7. The **Pressure loss** tab is the pressure loss report: every run from the equipment to an end, item by item, with the total and the limit.
+8. **Apply sizes (Step 3)** resizes the ticked pipes, switches the ticked fittings and valves to their new type, and writes the shared parameters. The source and stub-out flow inputs are only used for this sizing run. **Export CSV...** saves the report (pipes, fittings, run totals and run items).
 
 ### 3. Size Ducts
 
 1. Select one or more family instances with HVAC connectors (an air handling unit, a fan, a roof top unit) or pick them when prompted.
-2. The dialog lists them with the air flow read from the model. Type a value to override it.
-3. Choose a rule set, the duct method and the aspect ratio, and press **Calculate**. The method and the aspect ratio chosen here apply to this run only; the values stored in the rule set are not changed.
+2. In **Step 1**, enter a flow for each connected equipment connector. Revit-calculated connector flows are prefilled when available and can be overridden for this run.
+3. Choose a rule set, the duct method and the aspect ratio, and press **Calculate (Step 2)**. The method and the aspect ratio chosen here apply to this run only; the values stored in the rule set are not changed.
 4. The **Ducts** tab shows every duct: length, design flow, current size, proposed size, air velocity, pressure loss per metre and status. Ducts that can be resized are ticked. Flexible ducts are followed and reported, but never resized.
 5. The **Fittings, dampers and terminals** tab lists every duct fitting, damper and air terminal on the runs, with the size it must take, the type it will switch to, its pressure loss and its status.
 6. The **Pressure loss** tab is the pressure loss report: every run from the equipment to an end, item by item.
-7. **Apply** sets the size of the ticked ducts, switches the ticked items to their new type, and writes the shared parameters. **Export CSV...** saves the report.
+7. **Apply sizes (Step 3)** sets the size of the ticked ducts, switches the ticked items to their new type, and writes the shared parameters. Flow input values are only used for this sizing run. **Export CSV...** saves the report.
 
 #### How a duct is sized
 
@@ -156,22 +157,21 @@ Each fitting and inline accessory on a run follows the pipes it connects. When t
 
 ### Where the equipment flow comes from
 
-* If a flow parameter name is set in the general options, that parameter is read from the family instance (or its type).
-* Otherwise the add-in uses the flow Revit calculates through the equipment's connectors: the sum over its outlet connectors (or inlet connectors, whichever is larger), falling back to the first flow-type parameter of the instance.
-* A value typed in the dialog is used for the run. If it came from a writable instance parameter, it is stored back in that parameter on **Apply**.
+* The dialog lists each connected inlet or outlet connector separately. When Revit has calculated a connector flow, that magnitude is prefilled; type over it to override it for this run.
+* If a connector has no calculated flow and only one connector is connected, a known equipment-level flow (read using the general flow-parameter setting or Revit's calculated equipment flow) can be used as its initial value. For multiple connectors, the add-in does not guess how a total flow should be split: enter each connector flow.
+* Inlet and outlet magnitudes are kept separate. For an equipment total, the larger of the inlet and outlet sums is used rather than counting the same duty twice.
+* These source inputs and open pipe stub-out demands are used for sizing only; **Apply** does not write them into family parameters.
 
 ### How the flow in each pipe is determined
 
-The pipework is followed from each connector of the equipment through pipes, fittings and inline accessories, and stops at other equipment or open ends.
+The pipework is followed from each connector of the equipment through pipes, fittings and inline accessories, and stops at other equipment or at an open pipe end.
 
-* Each connector of the equipment feeds its own run (a supply side and a return side stay independent).
-* A pipe takes the net flow of the equipment beyond it when all those flows are known.
-* Otherwise it takes the equipment flow, less what is already accounted for on the equipment side.
-* When neither side is known, the full equipment flow is assumed and the pipe is reported.
+* Each equipment connector carries its own entered or Revit-calculated flow; supply and return sides stay independent.
+* An unconnected connector on a pipe or flex pipe is an open stub-out. Its required flow is entered in Step 1 and counted as a downstream demand. A connected end cap is not presented as a demand.
+* A pipe takes the net flow of the known equipment and stub-out flows beyond it. Otherwise it takes the known flow on the equipment side. When neither side is known, the equipment flow is assumed and reported.
 * Pipes on a loop cannot be resolved and are sized for the largest adjacent flow, or left alone.
 * When both sides are known and disagree by more than 1 %, the larger value is used and the pipe is reported.
-* When neither side is known, the full equipment flow is assumed and the pipe is reported.
-* When the equipment has several outlets, each run is sized for the full equipment flow and the dialog says so.
+* For several independent outlet runs, known connector flows size their own runs. When one or more connector flows are unavailable, the engine warns and assumes the overall equipment flow for those runs.
 
 ### Shared parameters
 
@@ -223,8 +223,8 @@ The tests need no test framework package; they cover the hydraulics against refe
 
 ## Verification status
 
-* The engine is covered by 192 tests, 58 of them for ducts. They run on every build in GitHub Actions.
+* The engine is covered by 197 tests, 58 of them for ducts. They run on every build in GitHub Actions.
 * Every pull request, and every push to `main` or a `v*` tag, is built with MSBuild on Windows for all six Revit versions (2022 to 2027) and packed into a zip.
 * The updater is tested on Windows against a local stand-in for the GitHub API, with PowerShell 7 and with Windows PowerShell 5.1: install, nothing to do, decline, accept, and replacing itself with a newer updater.
-* The add-in itself has not been run inside Revit. Try it on a copy of a model first. The reading of fitting sizes from temporary instances and the type change have been compiled but never executed.
+* The add-in itself has not been run inside Revit. Try it on a copy of a model first. Connector-flow defaults, open-end detection and selection highlighting still need live-model validation, as do fitting sizes read from temporary instances and fitting type changes.
 * Duct sizing was written against the Revit API documentation, not against a live model. In particular, the assumption that the rectangular duct size table lists side lengths that can be combined freely, and that setting the width and height parameters resizes a rectangular duct, still has to be confirmed in a model with ducts.

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Mechanical;
 using Autodesk.Revit.DB.Plumbing;
@@ -96,7 +97,8 @@ namespace MepResizer.Revit
 
                 if (!connector.IsConnected)
                 {
-                    if (nodeIndex != _graph.RootIndex && !IsRunEnd(nodeIndex)) AddDeadEnd(nodeIndex, portIndex);
+                    if (nodeIndex != _graph.RootIndex && !IsRunEnd(nodeIndex) && IsCurve(element))
+                        AddDeadEnd(nodeIndex, portIndex, IsPhysicalPipeEnd(nodeIndex));
                     continue;
                 }
 
@@ -104,7 +106,8 @@ namespace MepResizer.Revit
                 if (other == null || other.Owner == null)
                 {
                     // Connected to something that has no connector of its own in this discipline.
-                    if (nodeIndex != _graph.RootIndex && !IsRunEnd(nodeIndex)) AddDeadEnd(nodeIndex, portIndex);
+                    if (nodeIndex != _graph.RootIndex && !IsRunEnd(nodeIndex))
+                        AddDeadEnd(nodeIndex, portIndex, false);
                     continue;
                 }
 
@@ -190,14 +193,14 @@ namespace MepResizer.Revit
 
                     if (!pipeConnectors[i].IsConnected)
                     {
-                        AddDeadEnd(pipeNode, i);
+                        AddDeadEnd(pipeNode, i, IsPhysicalPipeEnd(pipeNode));
                         continue;
                     }
 
                     Connector far = FindOther(pipeConnectors[i], pipeElement);
                     if (far == null || far.Owner == null)
                     {
-                        AddDeadEnd(pipeNode, i);
+                        AddDeadEnd(pipeNode, i, false);
                         continue;
                     }
 
@@ -268,6 +271,7 @@ namespace MepResizer.Revit
             var connectors = new List<Connector>();
             var ports = new Dictionary<int, int>();
 
+            var directionOrdinals = new Dictionary<PortDirection, int>();
             ConnectorManager manager = ConnectorHelper.GetConnectorManager(element);
             if (manager != null)
             {
@@ -277,7 +281,18 @@ namespace MepResizer.Revit
                     if (connector.Domain != _domain) continue;
                     if (connector.ConnectorType == ConnectorType.Logical) continue;
 
-                    NetworkPort port = node.AddPort(ToPortDirection(connector.Direction), connector.IsConnected);
+                    PortDirection direction = ToPortDirection(connector.Direction);
+                    int ordinal;
+                    directionOrdinals.TryGetValue(direction, out ordinal);
+                    ordinal++;
+                    directionOrdinals[direction] = ordinal;
+
+                    NetworkPort port = node.AddPort(direction, connector.IsConnected);
+                    port.Key = PortKey(element, connector);
+                    port.Name = PortName(direction, ordinal);
+                    if (node.Index == _graph.RootIndex && connector.IsConnected)
+                        port.FlowM3s = ReadConnectorFlow(connector);
+
                     connectors.Add(connector);
                     ports[connector.Id] = port.Index;
                 }
@@ -285,6 +300,37 @@ namespace MepResizer.Revit
 
             _connectorsByNode[node.Index] = connectors;
             _portByConnectorId[node.Index] = ports;
+        }
+
+        internal static string PortKey(Element element, Connector connector)
+        {
+            return element.UniqueId + "|connector:" + connector.Id.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private static string PortName(PortDirection direction, int ordinal)
+        {
+            string name = direction == PortDirection.Out
+                ? "Outlet"
+                : direction == PortDirection.In ? "Inlet" : "Bidirectional connector";
+            return name + " " + ordinal.ToString(CultureInfo.CurrentCulture);
+        }
+
+        private static double? ReadConnectorFlow(Connector connector)
+        {
+            try
+            {
+                double flow = Math.Abs(connector.Flow);
+                if (double.IsNaN(flow) || double.IsInfinity(flow)) return null;
+
+                double flowM3s = RevitUnits.FlowToSi(flow);
+                return !double.IsNaN(flowM3s) && !double.IsInfinity(flowM3s)
+                    ? (double?)flowM3s
+                    : null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
 
         /// <summary>Length, current size, system and size table of a duct.</summary>
@@ -462,16 +508,34 @@ namespace MepResizer.Revit
 
         // ---- terminals ----------------------------------------------------------------
 
-        private void AddDeadEnd(int nodeIndex, int portIndex)
+        private bool IsPhysicalPipeEnd(int nodeIndex)
         {
+            if (_domain != Domain.DomainPiping) return false;
+
+            Element element = _elementByNode[nodeIndex];
+            return element is Pipe || element is FlexPipe;
+        }
+
+        private void AddDeadEnd(int nodeIndex, int portIndex, bool isOpenPipeEnd)
+        {
+            NetworkPort port = _graph.Nodes[nodeIndex].Ports[portIndex];
+            NetworkNode node = _graph.Nodes[nodeIndex];
+            isOpenPipeEnd = isOpenPipeEnd && IsPhysicalPipeEnd(nodeIndex);
+
+            string name = isOpenPipeEnd
+                ? node.Name + " - open pipe end (" + port.Name + ")"
+                : port.IsConnected ? "Unresolved connection" : node.Name + " - open duct end (" + port.Name + ")";
+
             _graph.AddTerminal(new NetworkTerminal
             {
+                Key = port.Key,
                 NodeIndex = nodeIndex,
                 PortIndex = portIndex,
                 ElementNodeIndex = nodeIndex,
                 Kind = TerminalKind.DeadEnd,
                 Direction = PortDirection.None,
-                Name = "Open end"
+                IsOpenPipeEnd = isOpenPipeEnd,
+                Name = name
             });
         }
 
@@ -481,10 +545,11 @@ namespace MepResizer.Revit
             FlowReading reading = FlowReader.Read(equipment, _settings, _doc, _domain);
 
             double? flow = null;
-            if (reading.FlowM3s.HasValue && reading.FlowM3s.Value > 0.0) flow = reading.FlowM3s.Value;
+            if (reading.FlowM3s.HasValue && reading.FlowM3s.Value >= 0.0) flow = reading.FlowM3s.Value;
 
             _graph.AddTerminal(new NetworkTerminal
             {
+                Key = _graph.Nodes[nodeIndex].Ports[portIndex].Key,
                 NodeIndex = nodeIndex,
                 PortIndex = portIndex,
                 ElementNodeIndex = equipmentNodeIndex,

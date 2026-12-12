@@ -50,8 +50,22 @@ namespace MepResizer.Core.Network
     public sealed class NetworkPort
     {
         public int Index { get; internal set; }
+
+        /// <summary>Stable identifier for this connector within the source model.</summary>
+        public string Key { get; set; }
+
+        /// <summary>Readable connector label, such as "Outlet 1".</summary>
+        public string Name { get; set; }
+
         public PortDirection Direction { get; set; }
         public bool IsConnected { get; set; }
+
+        /// <summary>
+        /// Optional design flow assigned to this port of the root equipment, in m3/s.
+        /// When absent, the network solver uses the equipment's overall flow for the port.
+        /// Zero is a known no-flow value.
+        /// </summary>
+        public double? FlowM3s { get; set; }
     }
 
     /// <summary>One element of the connected pipework.</summary>
@@ -147,6 +161,9 @@ namespace MepResizer.Core.Network
     /// </summary>
     public sealed class NetworkTerminal
     {
+        /// <summary>Stable identifier for an end of the connected network.</summary>
+        public string Key { get; set; }
+
         /// <summary>The pipe, fitting or root the terminal hangs off.</summary>
         public int NodeIndex { get; set; }
 
@@ -158,9 +175,13 @@ namespace MepResizer.Core.Network
         public TerminalKind Kind { get; set; }
         public PortDirection Direction { get; set; }
 
-        /// <summary>Known design flow of the equipment in m3/s; null when unknown.</summary>
+        /// <summary>Known design flow in m3/s; null when unknown. Zero is a known no-flow value.</summary>
         public double? FlowM3s { get; set; }
 
+        /// <summary>True for a physically unconnected pipe end that can receive a stub-out flow.</summary>
+        public bool IsOpenPipeEnd { get; set; }
+
+        /// <summary>Readable end label, for example the name of a connected equipment item.</summary>
         public string Name { get; set; }
     }
 
