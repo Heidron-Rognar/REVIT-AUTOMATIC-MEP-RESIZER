@@ -376,46 +376,88 @@ namespace MepResizer.Revit
                 ? result.TargetDuctSize.Format(UnitConverter.DefaultLengthUnit(_settings.UnitSystem))
                 : FormatSize(result.TargetSizeM);
 
-            try
+            var originalInstance = _doc.GetElement(result.Key) as FamilyInstance;
+            if (originalInstance == null)
             {
-                var instance = _doc.GetElement(result.Key) as FamilyInstance;
-                if (instance == null)
-                {
-                    summary.FittingsFailed++;
-                    summary.Messages.Add(name + ": the item was not found in the model.");
-                    return;
-                }
-
-                Element type = _doc.GetElement(result.NewTypeKey);
-                if (type == null)
-                {
-                    summary.FittingsFailed++;
-                    summary.Messages.Add(name + ": the type \"" + result.NewTypeName + "\" was not found in the model.");
-                    return;
-                }
-
-                ElementId original = instance.GetTypeId();
-                instance.ChangeTypeId(type.Id);
-
-                bool fits = result.TargetDuctSize != null
-                    ? DuctFittingTypeMatcher.MatchesSize(instance, result.TargetDuctSize)
-                    : FittingTypeMatcher.MatchesSize(instance, result.TargetSizeM);
-
-                if (instance.GetTypeId() == type.Id && fits)
-                {
-                    summary.FittingsResized++;
-                    return;
-                }
-
-                instance.ChangeTypeId(original);
                 summary.FittingsFailed++;
-                summary.Messages.Add(name + ": the type \"" + result.NewTypeName + "\" does not fit " + size +
-                    "; the item was left unchanged.");
+                summary.Messages.Add(name + ": the item was not found in the model.");
+                return;
             }
-            catch (Exception ex)
+
+            Element type = _doc.GetElement(result.NewTypeKey);
+            if (type == null)
             {
                 summary.FittingsFailed++;
-                summary.Messages.Add(name + ": " + ex.Message);
+                summary.Messages.Add(name + ": the type \"" + result.NewTypeName + "\" was not found in the model.");
+                return;
+            }
+
+            // Revit may replace a family instance when its type changes. Keep the operation
+            // atomic and use the ID returned by ChangeTypeId before inspecting its connectors;
+            // the original wrapper can be stale after a replacement.
+            bool subTransactionStarted = false;
+            using (var subTransaction = new SubTransaction(_doc))
+            {
+                try
+                {
+                    subTransaction.Start();
+                    subTransactionStarted = true;
+
+                    ElementId originalId = originalInstance.Id;
+                    ElementId newId = originalInstance.ChangeTypeId(type.Id);
+                    ElementId changedId = newId != null && newId != ElementId.InvalidElementId
+                        ? newId
+                        : originalId;
+                    var changedInstance = _doc.GetElement(changedId) as FamilyInstance;
+
+                    if (changedInstance == null)
+                        throw new InvalidOperationException("Revit did not return a valid fitting after the type change.");
+
+                    _doc.Regenerate();
+                    bool fits = result.TargetDuctSize != null
+                        ? DuctFittingTypeMatcher.MatchesSize(changedInstance, result.TargetDuctSize)
+                        : FittingTypeMatcher.MatchesSize(changedInstance, result.TargetSizeM);
+
+                    if (changedInstance.GetTypeId() != type.Id || !fits)
+                    {
+                        subTransaction.RollBack();
+                        subTransactionStarted = false;
+                        summary.FittingsFailed++;
+                        summary.Messages.Add(name + ": the type \"" + result.NewTypeName + "\" does not fit " + size +
+                            "; the item was left unchanged.");
+                        return;
+                    }
+
+                    TransactionStatus status = subTransaction.Commit();
+                    subTransactionStarted = false;
+                    if (status == TransactionStatus.Committed)
+                    {
+                        summary.FittingsResized++;
+                    }
+                    else
+                    {
+                        summary.FittingsFailed++;
+                        summary.Messages.Add(name + ": Revit did not commit the type change; the item was left unchanged.");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (subTransactionStarted)
+                    {
+                        try
+                        {
+                            subTransaction.RollBack();
+                        }
+                        catch (Exception)
+                        {
+                            // Keep reporting the original failure; the parent transaction will
+                            // report any failure to commit the remaining changes.
+                        }
+                    }
+
+                    summary.FittingsFailed++;
+                    summary.Messages.Add(name + ": " + ex.Message);
+                }
             }
         }
 
