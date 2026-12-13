@@ -1002,7 +1002,8 @@ namespace MepResizer.Revit.UI
             }
 
             MessageBox.Show(text.ToString(), Title, MessageBoxButton.OK,
-                summary.ResizeFailed > 0 || summary.ParametersFailed > 0 || summary.FittingsFailed > 0
+                summary.Messages.Count > 0 || summary.ResizeFailed > 0 ||
+                summary.ParametersFailed > 0 || summary.FittingsFailed > 0
                     ? MessageBoxImage.Warning
                     : MessageBoxImage.Information);
 

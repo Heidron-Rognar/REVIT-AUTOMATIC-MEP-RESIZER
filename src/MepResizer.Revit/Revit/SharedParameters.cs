@@ -286,7 +286,7 @@ namespace MepResizer.Revit
             string path = DefaultFilePath;
             try
             {
-                if (!IsUsableSharedParameterFile(path))
+                if (!IsUsableSharedParameterFile(path, groupName))
                 {
                     if (File.Exists(path))
                     {
@@ -324,7 +324,7 @@ namespace MepResizer.Revit
             }
         }
 
-        private static bool IsUsableSharedParameterFile(string path)
+        private static bool IsUsableSharedParameterFile(string path, string groupName)
         {
             try
             {
@@ -337,15 +337,30 @@ namespace MepResizer.Revit
                 // file from an earlier version can make OpenSharedParameterFile throw
                 // "Error in readParamDatabase".
                 string text = Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+                string[] lines = text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
                 if (text.IndexOf("*META\tVERSION\tMINVERSION", StringComparison.Ordinal) < 0 ||
-                    text.IndexOf("*PARAM\tGUID\tNAME", StringComparison.Ordinal) < 0)
+                    text.IndexOf("*PARAM\tGUID\tNAME\tDATATYPE", StringComparison.Ordinal) < 0 ||
+                    text.IndexOf("\tHIDEWHENNOVALUE", StringComparison.Ordinal) < 0)
                 {
                     return false;
                 }
 
+                // A changed group name would otherwise create a second set of definitions
+                // with the same GUIDs in the same file.
+                bool groupFound = false;
+                foreach (string line in lines)
+                {
+                    if (line.StartsWith("GROUP\t", StringComparison.Ordinal) &&
+                        line.EndsWith("\t" + groupName, StringComparison.Ordinal))
+                    {
+                        groupFound = true;
+                    }
+                }
+                if (!groupFound) return false;
+
                 // Only the add-in's own definitions belong in this file. A malformed or
                 // foreign PARAM row can make Revit reject the whole database.
-                foreach (string line in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                foreach (string line in lines)
                 {
                     if (!line.StartsWith("PARAM\t", StringComparison.Ordinal)) continue;
 
