@@ -640,8 +640,13 @@ namespace MepResizer.Revit
 
         /// <summary>
         /// Sets each round piping connector of a connector-driven fitting to the diameter
-        /// of the pipe on that side. The type is not changed. A connector whose size cannot
-        /// be set or verified rolls the whole item back.
+        /// of the pipe on that side. The type is not changed. Revit only permits
+        /// Connector.Radius to be set when the connector is mapped to a writable instance
+        /// parameter in the family; many stock fittings expose that parameter through
+        /// MEPFamilyConnectorInfo instead. Try the connector directly, then the associated
+        /// diameter/radius parameters, then a mixture of both. Each attempt re-reads the
+        /// connectors after regeneration and rolls the whole item back unless every target
+        /// matches and no other connector or connected pipe changed.
         /// </summary>
         private void ResizeFittingConnectors(FittingResult result, ApplySummary summary)
         {
@@ -655,7 +660,7 @@ namespace MepResizer.Revit
                 return;
             }
 
-            var connectors = new Dictionary<string, Connector>(StringComparer.Ordinal);
+            var connectorIds = new Dictionary<string, int>(StringComparer.Ordinal);
             foreach (Connector connector in instance.MEPModel.ConnectorManager.Connectors)
             {
                 if (connector == null || connector.Domain != Domain.DomainPiping) continue;
@@ -670,79 +675,433 @@ namespace MepResizer.Revit
                     return;
                 }
 
-                connectors[key] = connector;
+                connectorIds[key] = connector.Id;
             }
 
-            if (connectors.Count != result.ConnectorTargets.Count)
+            if (connectorIds.Count != result.ConnectorTargets.Count)
             {
                 summary.FittingsFailed++;
                 summary.Messages.Add(name + ": one or more connectors changed and could not be found again.");
                 return;
             }
 
-            bool subTransactionStarted = false;
+            string error = null;
+            if (TryConnectorResize(instance, connectorIds, result.ConnectorTargets,
+                    ConnectorResizeMode.Direct, out error) ||
+                TryConnectorResize(instance, connectorIds, result.ConnectorTargets,
+                    ConnectorResizeMode.Parameters, out error) ||
+                TryConnectorResize(instance, connectorIds, result.ConnectorTargets,
+                    ConnectorResizeMode.Hybrid, out error))
+            {
+                summary.FittingsResized++;
+                return;
+            }
+
+            summary.FittingsFailed++;
+            summary.Messages.Add(name + ": " +
+                (string.IsNullOrWhiteSpace(error) ? "Revit did not accept the connector sizes." : error));
+        }
+
+        private enum ConnectorResizeMode
+        {
+            Direct,
+            Parameters,
+            Hybrid
+        }
+
+        private sealed class ConnectorDirectWrite
+        {
+            public int ConnectorId;
+            public double RadiusFeet;
+        }
+
+        private sealed class ConnectorParameterWrite
+        {
+            public Parameter Parameter;
+            public double ValueFeet;
+            public string Name;
+        }
+
+        private bool TryConnectorResize(
+            FamilyInstance instance,
+            IDictionary<string, int> connectorIds,
+            IDictionary<string, double> targetsM,
+            ConnectorResizeMode mode,
+            out string error)
+        {
+            error = null;
             using (var subTransaction = new SubTransaction(_doc))
             {
                 try
                 {
                     subTransaction.Start();
-                    subTransactionStarted = true;
 
-                    // Revit parses connector dimensions with the current thread culture.
-                    CultureInfo original = CultureInfo.CurrentCulture;
+                    if (TryApplyConnectorWrites(instance, connectorIds, targetsM, mode, out error) &&
+                        subTransaction.Commit() == TransactionStatus.Committed)
+                    {
+                        return true;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(error))
+                        error = "Revit did not commit the connector resize; the item was left unchanged.";
+
                     try
                     {
-                        CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
-                        foreach (KeyValuePair<string, double> target in result.ConnectorTargets)
-                            connectors[target.Key].Radius = RevitUnits.ToFeet(target.Value) / 2.0;
+                        subTransaction.RollBack();
                     }
-                    finally
+                    catch (Exception)
                     {
-                        CultureInfo.CurrentCulture = original;
                     }
 
-                    _doc.Regenerate();
-
-                    foreach (KeyValuePair<string, double> target in result.ConnectorTargets)
+                    return false;
+                }
+                catch (Exception ex)
+                {
+                    error = ex.Message;
+                    try
                     {
-                        double actual = ConnectorHelper.GetPipingConnectorSize(connectors[target.Key]);
-                        if (!(actual > 0.0) ||
-                            Math.Abs(actual - target.Value) > Math.Max(1e-4, target.Value * 0.02))
-                        {
-                            throw new InvalidOperationException("Revit did not accept the connector size " +
-                                FormatSize(target.Value) + ".");
-                        }
+                        subTransaction.RollBack();
+                    }
+                    catch (Exception)
+                    {
                     }
 
-                    TransactionStatus status = subTransaction.Commit();
-                    subTransactionStarted = false;
-                    if (status == TransactionStatus.Committed)
+                    return false;
+                }
+            }
+        }
+
+        private bool TryApplyConnectorWrites(
+            FamilyInstance instance,
+            IDictionary<string, int> connectorIds,
+            IDictionary<string, double> targetsM,
+            ConnectorResizeMode mode,
+            out string error)
+        {
+            error = null;
+            var direct = new List<ConnectorDirectWrite>();
+            var parameters = new Dictionary<ElementId, ConnectorParameterWrite>();
+
+            if (mode == ConnectorResizeMode.Direct)
+            {
+                foreach (KeyValuePair<string, double> target in targetsM)
+                {
+                    direct.Add(new ConnectorDirectWrite
                     {
-                        summary.FittingsResized++;
-                    }
-                    else
+                        ConnectorId = connectorIds[target.Key],
+                        RadiusFeet = RevitUnits.ToFeet(target.Value) / 2.0
+                    });
+                }
+            }
+            else if (!BuildParameterWrites(instance, connectorIds, targetsM,
+                         mode == ConnectorResizeMode.Parameters, direct, parameters, out error))
+            {
+                return false;
+            }
+
+            return ApplyConnectorWrites(instance, connectorIds, targetsM, direct, parameters, out error);
+        }
+
+        /// <summary>
+        /// Resolves the family instance parameter associated with each connector's
+        /// CONNECTOR_DIAMETER (preferred) or CONNECTOR_RADIUS. When requireAll is false,
+        /// connectors without a writable association fall back to a direct radius write.
+        /// A parameter shared by connectors needing different sizes cannot satisfy them.
+        /// </summary>
+        private bool BuildParameterWrites(
+            FamilyInstance instance,
+            IDictionary<string, int> connectorIds,
+            IDictionary<string, double> targetsM,
+            bool requireAll,
+            IList<ConnectorDirectWrite> direct,
+            IDictionary<ElementId, ConnectorParameterWrite> parameters,
+            out string error)
+        {
+            error = null;
+            Dictionary<int, Connector> connectors = GetConnectorsById(instance);
+
+            foreach (KeyValuePair<string, double> target in targetsM)
+            {
+                int connectorId = connectorIds[target.Key];
+                Connector connector;
+                if (!connectors.TryGetValue(connectorId, out connector))
+                {
+                    error = "one or more connectors changed and could not be found again.";
+                    return false;
+                }
+
+                double targetFeet = RevitUnits.ToFeet(target.Value);
+                ElementId parameterId = ElementId.InvalidElementId;
+                bool byRadius = false;
+                string associationError = null;
+
+                try
+                {
+                    var info = connector.GetMEPConnectorInfo() as MEPFamilyConnectorInfo;
+                    if (info != null)
                     {
-                        summary.FittingsFailed++;
-                        summary.Messages.Add(name + ": Revit did not commit the connector resize; the item was left unchanged.");
+                        ElementId diameterId =
+                            info.GetAssociateFamilyParameterId(new ElementId(BuiltInParameter.CONNECTOR_DIAMETER)) ??
+                            ElementId.InvalidElementId;
+                        ElementId radiusId =
+                            info.GetAssociateFamilyParameterId(new ElementId(BuiltInParameter.CONNECTOR_RADIUS)) ??
+                            ElementId.InvalidElementId;
+
+                        byRadius = diameterId == ElementId.InvalidElementId;
+                        parameterId = byRadius ? radiusId : diameterId;
                     }
                 }
                 catch (Exception ex)
                 {
-                    if (subTransactionStarted)
+                    associationError = ex.Message;
+                }
+
+                Parameter parameter = parameterId != ElementId.InvalidElementId
+                    ? FindParameterById(instance, parameterId)
+                    : null;
+
+                if (parameter == null || parameter.IsReadOnly || parameter.StorageType != StorageType.Double)
+                {
+                    if (requireAll)
                     {
-                        try
-                        {
-                            subTransaction.RollBack();
-                        }
-                        catch (Exception)
-                        {
-                        }
+                        error = "The connector size " + FormatSize(target.Value) +
+                                " is not driven by a writable instance parameter";
+                        if (parameter != null)
+                            error += " ('" + ParameterName(parameter) + "' is read-only or not a length)";
+                        if (!string.IsNullOrWhiteSpace(associationError))
+                            error += "; " + associationError;
+                        error += ".";
+                        return false;
                     }
 
-                    summary.FittingsFailed++;
-                    summary.Messages.Add(name + ": " + ex.Message);
+                    direct.Add(new ConnectorDirectWrite
+                    {
+                        ConnectorId = connectorId,
+                        RadiusFeet = targetFeet / 2.0
+                    });
+                    continue;
+                }
+
+                double valueFeet = byRadius ? targetFeet / 2.0 : targetFeet;
+                ConnectorParameterWrite existing;
+                if (parameters.TryGetValue(parameterId, out existing))
+                {
+                    if (Math.Abs(existing.ValueFeet - valueFeet) > 1e-9)
+                    {
+                        error = "One family parameter ('" + existing.Name +
+                                "') drives several connectors that need different sizes; " +
+                                "the fitting cannot follow both pipes.";
+                        return false;
+                    }
+                }
+                else
+                {
+                    parameters[parameterId] = new ConnectorParameterWrite
+                    {
+                        Parameter = parameter,
+                        ValueFeet = valueFeet,
+                        Name = ParameterName(parameter)
+                    };
                 }
             }
+
+            return true;
+        }
+
+        private bool ApplyConnectorWrites(
+            FamilyInstance instance,
+            IDictionary<string, int> connectorIds,
+            IDictionary<string, double> targetsM,
+            IList<ConnectorDirectWrite> direct,
+            IDictionary<ElementId, ConnectorParameterWrite> parameters,
+            out string error)
+        {
+            error = null;
+            Dictionary<int, double> beforeConnectors = SnapshotConnectorSizes(instance);
+            Dictionary<ElementId, double> beforePipes = SnapshotConnectedPipeDiameters(instance);
+            Dictionary<int, Connector> connectors = GetConnectorsById(instance);
+
+            CultureInfo original = CultureInfo.CurrentCulture;
+            try
+            {
+                // Revit parses connector dimensions with the current thread culture.
+                CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+
+                foreach (ConnectorDirectWrite write in direct)
+                {
+                    Connector connector;
+                    if (!connectors.TryGetValue(write.ConnectorId, out connector))
+                    {
+                        error = "one or more connectors changed and could not be found again.";
+                        return false;
+                    }
+
+                    connector.Radius = write.RadiusFeet;
+                }
+
+                foreach (ConnectorParameterWrite write in parameters.Values)
+                {
+                    if (!write.Parameter.Set(write.ValueFeet))
+                    {
+                        error = "Revit refused the family size parameter '" + write.Name + "'.";
+                        return false;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                error = "A connector size could not be set: " + ex.Message;
+                return false;
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = original;
+            }
+
+            // Connector objects can be stale after regeneration; re-read every size.
+            _doc.Regenerate();
+            return VerifyConnectorResize(instance, connectorIds, targetsM,
+                beforeConnectors, beforePipes, out error);
+        }
+
+        private bool VerifyConnectorResize(
+            FamilyInstance instance,
+            IDictionary<string, int> connectorIds,
+            IDictionary<string, double> targetsM,
+            IDictionary<int, double> beforeConnectors,
+            IDictionary<ElementId, double> beforePipes,
+            out string error)
+        {
+            error = null;
+            Dictionary<int, double> afterConnectors = SnapshotConnectorSizes(instance);
+            var targetIds = new HashSet<int>();
+
+            foreach (KeyValuePair<string, double> target in targetsM)
+            {
+                int connectorId = connectorIds[target.Key];
+                targetIds.Add(connectorId);
+
+                double actual;
+                if (!afterConnectors.TryGetValue(connectorId, out actual) || !(actual > 0.0) ||
+                    Math.Abs(actual - target.Value) > Math.Max(1e-4, target.Value * 0.02))
+                {
+                    error = "Revit did not accept the connector size " + FormatSize(target.Value) + ".";
+                    return false;
+                }
+            }
+
+            foreach (KeyValuePair<int, double> before in beforeConnectors)
+            {
+                if (targetIds.Contains(before.Key)) continue;
+
+                double actual;
+                if (!afterConnectors.TryGetValue(before.Key, out actual) ||
+                    Math.Abs(actual - before.Value) > 1e-4)
+                {
+                    error = "The size parameter also resized another connector of the item; " +
+                            "its ports are not independent.";
+                    return false;
+                }
+            }
+
+            Dictionary<ElementId, double> afterPipes = SnapshotConnectedPipeDiameters(instance);
+            foreach (KeyValuePair<ElementId, double> before in beforePipes)
+            {
+                double actual;
+                if (!afterPipes.TryGetValue(before.Key, out actual) ||
+                    Math.Abs(actual - before.Value) > 1e-6)
+                {
+                    error = "The size parameter also resized a connected pipe; the item was left unchanged.";
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static Dictionary<int, Connector> GetConnectorsById(FamilyInstance instance)
+        {
+            var map = new Dictionary<int, Connector>();
+            if (instance == null || instance.MEPModel == null || instance.MEPModel.ConnectorManager == null)
+                return map;
+
+            foreach (Connector connector in instance.MEPModel.ConnectorManager.Connectors)
+                if (connector != null) map[connector.Id] = connector;
+
+            return map;
+        }
+
+        private static Dictionary<int, double> SnapshotConnectorSizes(FamilyInstance instance)
+        {
+            var map = new Dictionary<int, double>();
+            if (instance == null || instance.MEPModel == null || instance.MEPModel.ConnectorManager == null)
+                return map;
+
+            foreach (Connector connector in instance.MEPModel.ConnectorManager.Connectors)
+            {
+                if (connector == null) continue;
+                map[connector.Id] = ConnectorHelper.GetPipingConnectorSize(connector);
+            }
+
+            return map;
+        }
+
+        private static Dictionary<ElementId, double> SnapshotConnectedPipeDiameters(FamilyInstance instance)
+        {
+            var map = new Dictionary<ElementId, double>();
+            if (instance == null || instance.MEPModel == null || instance.MEPModel.ConnectorManager == null)
+                return map;
+
+            foreach (Connector connector in instance.MEPModel.ConnectorManager.Connectors)
+            {
+                if (connector == null) continue;
+
+                try
+                {
+                    foreach (Connector other in connector.AllRefs)
+                    {
+                        if (other == null || other.Owner == null) continue;
+                        Element owner = other.Owner;
+                        if (owner.Id == instance.Id) continue;
+
+                        Parameter parameter = owner.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM);
+                        if (parameter == null || parameter.StorageType != StorageType.Double) continue;
+                        map[owner.Id] = parameter.AsDouble();
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            return map;
+        }
+
+        private static Parameter FindParameterById(Element element, ElementId id)
+        {
+            if (element == null || id == null || id == ElementId.InvalidElementId) return null;
+
+            foreach (Parameter parameter in element.Parameters)
+                if (parameter.Id == id) return parameter;
+
+            return null;
+        }
+
+        private static string ParameterName(Parameter parameter)
+        {
+            try
+            {
+                if (parameter != null && parameter.Definition != null &&
+                    !string.IsNullOrEmpty(parameter.Definition.Name))
+                {
+                    return parameter.Definition.Name;
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            return "family size parameter";
         }
 
         private string FormatSize(double sizeM)
