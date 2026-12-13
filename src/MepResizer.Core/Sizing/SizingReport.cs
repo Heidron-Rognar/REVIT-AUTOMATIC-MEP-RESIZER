@@ -78,6 +78,9 @@ namespace MepResizer.Core.Sizing
         public double CurrentNominalM { get; internal set; }
         public double CurrentInnerM { get; internal set; }
 
+        /// <summary>Diameter of the existing pipe's physical connectors, metres (0 when unknown).</summary>
+        public double CurrentConnectorM { get; internal set; }
+
         /// <summary>Mean velocity in the existing pipe at the design flow, m/s (0 when unknown).</summary>
         public double CurrentVelocity { get; internal set; }
 
@@ -93,6 +96,9 @@ namespace MepResizer.Core.Sizing
         public bool HasNewSize { get; internal set; }
         public double NewNominalM { get; internal set; }
         public double NewInnerM { get; internal set; }
+
+        /// <summary>Outer diameter of the selected pipe size, metres (0 when unknown).</summary>
+        public double NewConnectorM { get; internal set; }
 
         /// <summary>Selected size of a duct; null for a pipe.</summary>
         public DuctSize NewDuctSize { get; internal set; }
@@ -179,12 +185,26 @@ namespace MepResizer.Core.Sizing
         LossFromTypical = 512,
 
         /// <summary>The family uses a loss method the add-in cannot evaluate; a typical value was used.</summary>
-        LossMethodNotEvaluated = 1024
+        LossMethodNotEvaluated = 1024,
+
+        /// <summary>
+        /// The item has connector-driven sizes; each round connector follows the pipe on
+        /// its own side instead of switching to a different family type.
+        /// </summary>
+        ConnectorResize = 2048
     }
 
     /// <summary>Sizing outcome for one fitting or inline accessory such as a valve.</summary>
     public sealed class FittingResult
     {
+        public FittingResult()
+        {
+            PipeKeys = new List<string>();
+            ReachedPipes = new List<int>();
+            CurrentConnectorSizes = new Dictionary<string, double>(StringComparer.Ordinal);
+            ConnectorTargets = new Dictionary<string, double>(StringComparer.Ordinal);
+        }
+
         public int NodeIndex { get; internal set; }
 
         /// <summary>Identifier of the item in the source model.</summary>
@@ -216,10 +236,23 @@ namespace MepResizer.Core.Sizing
         /// <summary>Current size in metres, read from the item's connectors.</summary>
         public double CurrentSizeM { get; internal set; }
 
+        /// <summary>
+        /// Diameter of each round connector, by stable port key. Empty for duct items and
+        /// for pipe items whose connector sizes could not be read.
+        /// </summary>
+        public IDictionary<string, double> CurrentConnectorSizes { get; internal set; }
+
         public bool HasTargetSize { get; internal set; }
 
-        /// <summary>Size the item must have to match the pipes, in metres.</summary>
+        /// <summary>
+        /// Size the item must have to match the pipes, in metres. For a connector-driven
+        /// item that connects different sizes, this is the smallest target; the exact
+        /// target of each connector is in <see cref="ConnectorTargets"/>.
+        /// </summary>
         public double TargetSizeM { get; internal set; }
+
+        /// <summary>Target diameter of each connector, by stable port key.</summary>
+        public IDictionary<string, double> ConnectorTargets { get; internal set; }
 
         /// <summary>Current size of a duct fitting, damper or air terminal; null for a pipe item.</summary>
         public DuctSize CurrentDuctSize { get; internal set; }
@@ -256,16 +289,27 @@ namespace MepResizer.Core.Sizing
         /// <summary>Set by the user interface: apply this result to the model.</summary>
         public bool Apply { get; set; }
 
-        /// <summary>True when a type change is proposed.</summary>
+        /// <summary>True when a type change or a connector resize is proposed.</summary>
         public bool Changed
         {
-            get { return (Status & FittingStatus.Resize) != 0; }
+            get { return (Status & (FittingStatus.Resize | FittingStatus.ConnectorResize)) != 0; }
+        }
+
+        /// <summary>True when the result has a complete proposal that can be applied.</summary>
+        public bool HasProposal
+        {
+            get
+            {
+                if ((Status & FittingStatus.Resize) != 0 && !string.IsNullOrEmpty(NewTypeKey)) return true;
+                return (Status & FittingStatus.ConnectorResize) != 0 &&
+                       ConnectorTargets != null && ConnectorTargets.Count > 0;
+            }
         }
 
         /// <summary>True when the result can be written to the model.</summary>
         public bool CanApply
         {
-            get { return Apply && Changed && !string.IsNullOrEmpty(NewTypeKey); }
+            get { return Apply && HasProposal; }
         }
 
         /// <summary>True when a run containing this item needs the fitting allowance.</summary>

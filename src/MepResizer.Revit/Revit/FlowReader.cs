@@ -197,6 +197,24 @@ namespace MepResizer.Revit
             return null;
         }
 
+        /// <summary>Diameter of one round piping connector in metres; zero when unknown.</summary>
+        public static double GetPipingConnectorSize(Connector connector)
+        {
+            if (connector == null || connector.Domain != Domain.DomainPiping) return 0.0;
+            if (connector.ConnectorType == ConnectorType.Logical) return 0.0;
+
+            try
+            {
+                if (connector.Shape != ConnectorProfileType.Round) return 0.0;
+                double diameter = RevitUnits.ToMeters(connector.Radius * 2.0);
+                return diameter > 0.0 ? diameter : 0.0;
+            }
+            catch (Exception)
+            {
+                return 0.0;
+            }
+        }
+
         /// <summary>
         /// Size of an element's piping connectors in metres: the diameter when every
         /// connector is round and of the same size. Zero when the element has no piping
@@ -214,21 +232,11 @@ namespace MepResizer.Revit
                 if (connector == null || connector.Domain != Domain.DomainPiping) continue;
                 if (connector.ConnectorType == ConnectorType.Logical) continue;
 
-                double diameter;
-                try
-                {
-                    if (connector.Shape != ConnectorProfileType.Round) return 0.0;
-                    diameter = RevitUnits.ToMeters(connector.Radius * 2.0);
-                }
-                catch (Exception)
-                {
-                    return 0.0;
-                }
-
+                double diameter = GetPipingConnectorSize(connector);
                 if (!(diameter > 0.0)) return 0.0;
 
                 if (!(size > 0.0)) size = diameter;
-                else if (Math.Abs(diameter - size) > 1e-5) return 0.0;
+                else if (Math.Abs(diameter - size) > Math.Max(1e-4, 0.005 * Math.Max(diameter, size))) return 0.0;
             }
 
             return size;

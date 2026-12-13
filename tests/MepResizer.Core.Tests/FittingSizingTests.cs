@@ -35,6 +35,23 @@ namespace MepResizer.Core.Tests
             }
         }
 
+        /// <summary>Accepts connector-driven pipe items and records their target sizes.</summary>
+        private sealed class FakeConnectorResizer : IFittingConnectorProvider
+        {
+            public int Requests { get; private set; }
+
+            public IDictionary<string, double> LastTargets { get; private set; }
+
+            public FittingTypeProposal ProposeConnectorResize(
+                NetworkNode node,
+                IDictionary<string, double> targetSizesByPort)
+            {
+                Requests++;
+                LastTargets = targetSizesByPort;
+                return new FittingTypeProposal { ResizeConnectors = true, SizeVerified = true };
+            }
+        }
+
         private static RuleSet Rules()
         {
             return new RuleSet
@@ -334,6 +351,81 @@ namespace MepResizer.Core.Tests
             }
 
             Assert.True(warned, "An unresolvable run must be reported.");
+        }
+
+        [Test]
+        public void ConnectorDrivenReducerFollowsEachPipeSeparately()
+        {
+            var b = new GraphBuilder("Pump");
+            b.AddRootPort(PortDirection.Out);
+            var firstSizes = new List<PipeSize> { new PipeSize(0.020, 0.016, 0.0213) };
+            var secondSizes = new List<PipeSize> { new PipeSize(0.025, 0.020, 0.0267) };
+            NetworkNode p1 = b.Pipe("P1", 10.0, 20.0, 16.0, sizes: firstSizes, connectorMm: 21.3);
+            NetworkNode reducer = b.Fitting(
+                "R1", family: "B.I. Sch 40 Reducer", sizeMm: 15.0,
+                portSizesMm: new[] { 15.0, 20.0 });
+            NetworkNode p2 = b.Pipe("P2", 10.0, 25.0, 20.0, sizes: secondSizes, connectorMm: 26.7);
+            b.Connect(b.Root, 0, p1, 0);
+            b.Connect(p1, 1, reducer, 0);
+            b.Connect(reducer, 1, p2, 0);
+            b.DeadEnd(p2, 1);
+
+            var types = new FakeTypes();
+            var connectors = new FakeConnectorResizer();
+            SizingReport report = SizingEngine.Size(b.Graph, Rules(), 0.001, types, connectors);
+            FittingResult item = report.Fittings[0];
+
+            Assert.True(Has(item, FittingStatus.ConnectorResize), "The reducer follows its connectors.");
+            Assert.True(item.Changed);
+            Assert.True(item.HasProposal);
+            Assert.Null(item.NewTypeKey);
+            Assert.Equal(0, types.Requests.Count, "A connector-driven item does not need a new type.");
+            Assert.Equal(1, connectors.Requests);
+            Assert.False(item.HasCurrentSize, "A reducer has no single common size.");
+            Assert.Equal(2, item.CurrentConnectorSizes.Count);
+            Assert.Equal(2, item.ConnectorTargets.Count);
+            Assert.Equal(0.0213, item.ConnectorTargets["R1|port:0"], 1e-9);
+            Assert.Equal(0.0267, item.ConnectorTargets["R1|port:1"], 1e-9);
+            Assert.False(Has(item, FittingStatus.SizeUnknown));
+            Assert.False(Has(item, FittingStatus.DifferentSizes));
+            Assert.False(Has(item, FittingStatus.NoMatchingType));
+            Assert.Contains(item.Notes, "different sizes");
+
+            Assert.False(item.CanApply, "Nothing is applied until the user ticks the row.");
+            item.Apply = true;
+            Assert.True(item.CanApply, "A connector resize can be applied without a type key.");
+        }
+
+        [Test]
+        public void TypeProposalsUsePhysicalConnectorDiametersWhenKnown()
+        {
+            var b = new GraphBuilder("Pump");
+            b.AddRootPort(PortDirection.Out);
+            NetworkNode p1 = b.Pipe("P1", 10.0, 20.0, 20.96,
+                sizes: StandardPipeSizes.MetricSteelSchedule40(), connectorMm: 26.7);
+            NetworkNode valve = b.Fitting("V1", family: "Size-coded Valve", sizeMm: 26.7, accessory: true);
+            NetworkNode p2 = b.Pipe("P2", 10.0, 20.0, 20.96,
+                sizes: StandardPipeSizes.MetricSteelSchedule40(), connectorMm: 26.7);
+            b.Connect(b.Root, 0, p1, 0);
+            b.Connect(p1, 1, valve, 0);
+            b.Connect(valve, 1, p2, 0);
+            b.DeadEnd(p2, 1);
+
+            var types = new FakeTypes();
+            FittingResult item = SizingEngine.Size(b.Graph, Rules(), 0.001, types).Fittings[0];
+
+            // DN40 has a 48.3 mm outer diameter; fitting connectors are physical, not
+            // nominal, diameters.
+            Assert.Equal(0.0483, FirstRequest(types), 1e-9);
+            Assert.Equal(0.0483, item.TargetSizeM, 1e-9);
+            Assert.True(Has(item, FittingStatus.Resize));
+            Assert.True(item.Changed);
+        }
+
+        private static double FirstRequest(FakeTypes types)
+        {
+            Assert.Equal(1, types.Requests.Count);
+            return types.Requests[0];
         }
 
         [Test]

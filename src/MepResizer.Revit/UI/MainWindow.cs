@@ -789,7 +789,7 @@ namespace MepResizer.Revit.UI
                     break;
                 }
 
-                result.Apply = result.Changed && !string.IsNullOrEmpty(result.NewTypeKey) && pipeApplied;
+                result.Apply = result.HasProposal && pipeApplied;
                 _fittingRows.Add(new FittingRow(result, _settings, density, _domain));
             }
 

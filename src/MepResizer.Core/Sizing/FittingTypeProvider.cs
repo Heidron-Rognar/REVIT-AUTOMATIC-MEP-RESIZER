@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using MepResizer.Core.Hydraulics;
 using MepResizer.Core.Network;
 
@@ -19,6 +20,12 @@ namespace MepResizer.Core.Sizing
         /// was predicted from parameters or names and still has to be checked.
         /// </summary>
         public bool SizeVerified { get; set; } = true;
+
+        /// <summary>
+        /// True when the family has no type per size and the item is resized by setting
+        /// its connectors instead of changing its type.
+        /// </summary>
+        public bool ResizeConnectors { get; set; }
     }
 
     /// <summary>
@@ -33,6 +40,22 @@ namespace MepResizer.Core.Sizing
         /// null when the family has none.
         /// </summary>
         FittingTypeProposal Propose(NetworkNode node, double targetSizeM);
+    }
+
+    /// <summary>
+    /// Recognises pipe fittings and accessories whose connector diameters are instance
+    /// values rather than a property of a size-coded family type. Implemented by the model
+    /// layer; the engine uses it to resize each connector to the pipe on that side.
+    /// </summary>
+    public interface IFittingConnectorProvider
+    {
+        /// <summary>
+        /// Returns a connector-resize proposal when the item can follow the given target
+        /// sizes, or null when the family needs a type of the new size.
+        /// </summary>
+        FittingTypeProposal ProposeConnectorResize(
+            NetworkNode node,
+            IDictionary<string, double> targetSizesByPort);
     }
 
     /// <summary>

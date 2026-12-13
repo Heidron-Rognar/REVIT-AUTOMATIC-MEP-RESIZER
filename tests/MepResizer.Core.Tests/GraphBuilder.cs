@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using MepResizer.Core.Hydraulics;
 using MepResizer.Core.Network;
@@ -32,20 +33,25 @@ namespace MepResizer.Core.Tests
             string pipeType = "Steel Schedule 40",
             string system = "Chilled Water",
             bool resizable = true,
-            IList<PipeSize> sizes = null)
+            IList<PipeSize> sizes = null,
+            double connectorMm = 0.0)
         {
             int index = Graph.AddNode(NodeKind.Pipe, key, key);
             NetworkNode node = Graph.Nodes[index];
             node.LengthM = lengthM;
             node.NominalDiameterM = nominalMm / 1000.0;
             node.InnerDiameterM = innerMm / 1000.0;
+            node.ConnectorDiameterM = connectorMm / 1000.0;
             node.PipeTypeName = pipeType;
             node.SystemName = system;
             node.IsResizable = resizable;
             node.CandidateSizes = sizes;
             node.SizeSource = sizes != null ? "Pipe type size table" : null;
-            node.AddPort(PortDirection.In, false);
-            node.AddPort(PortDirection.Out, false);
+            NetworkPort first = node.AddPort(PortDirection.In, false);
+            NetworkPort second = node.AddPort(PortDirection.Out, false);
+            first.Key = key + "|port:0";
+            second.Key = key + "|port:1";
+            first.SizeM = second.SizeM = node.ConnectorDiameterM;
             return node;
         }
 
@@ -59,15 +65,36 @@ namespace MepResizer.Core.Tests
             string family = null,
             double sizeMm = 0.0,
             FittingLossData loss = null,
-            bool accessory = false)
+            bool accessory = false,
+            double[] portSizesMm = null)
         {
             int index = Graph.AddNode(NodeKind.PassThrough, key, key);
             NetworkNode node = Graph.Nodes[index];
             node.FamilyName = family ?? key;
-            node.SizeM = sizeMm / 1000.0;
             node.Loss = loss;
             node.IsAccessory = accessory;
-            for (int i = 0; i < ports; i++) node.AddPort(PortDirection.Bidirectional, false);
+
+            double common = sizeMm / 1000.0;
+            bool hasMixedSizes = portSizesMm != null && portSizesMm.Length > 0;
+            if (hasMixedSizes)
+            {
+                common = portSizesMm[0] / 1000.0;
+                foreach (double portSize in portSizesMm)
+                {
+                    if (Math.Abs(portSize - portSizesMm[0]) > 1e-6) common = 0.0;
+                }
+            }
+
+            node.SizeM = common;
+            for (int i = 0; i < ports; i++)
+            {
+                NetworkPort port = node.AddPort(PortDirection.Bidirectional, false);
+                port.Key = key + "|port:" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                port.SizeM = hasMixedSizes && i < portSizesMm.Length
+                    ? portSizesMm[i] / 1000.0
+                    : sizeMm / 1000.0;
+            }
+
             return node;
         }
 
