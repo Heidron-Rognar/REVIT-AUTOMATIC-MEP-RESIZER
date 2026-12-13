@@ -78,7 +78,7 @@ namespace MepResizer.Core.Sizing
         public double CurrentNominalM { get; internal set; }
         public double CurrentInnerM { get; internal set; }
 
-        /// <summary>Diameter of the existing pipe's physical connectors, metres (0 when unknown).</summary>
+        /// <summary>Diameter of the existing pipe's connector, metres (0 when unknown).</summary>
         public double CurrentConnectorM { get; internal set; }
 
         /// <summary>Mean velocity in the existing pipe at the design flow, m/s (0 when unknown).</summary>
@@ -97,7 +97,7 @@ namespace MepResizer.Core.Sizing
         public double NewNominalM { get; internal set; }
         public double NewInnerM { get; internal set; }
 
-        /// <summary>Outer diameter of the selected pipe size, metres (0 when unknown).</summary>
+        /// <summary>Connector diameter of the selected pipe size, metres (0 when unknown).</summary>
         public double NewConnectorM { get; internal set; }
 
         /// <summary>Selected size of a duct; null for a pipe.</summary>
