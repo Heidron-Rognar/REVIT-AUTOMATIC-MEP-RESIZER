@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using Autodesk.Revit.DB;
 using MepResizer.Core.Hydraulics;
 using MepResizer.Core.Network;
@@ -302,7 +303,7 @@ namespace MepResizer.Revit
 
                 reports.Add(IsHvac
                     ? DuctSizingEngine.Size(graph, rules, item.FlowM3s, ductTypeMatcher)
-                    : SizingEngine.Size(graph, rules, item.FlowM3s, typeMatcher));
+                    : SizingEngine.Size(graph, rules, item.FlowM3s, typeMatcher, typeMatcher));
             }
 
             SizingReport merged = SizingReport.Merge(reports);
@@ -346,8 +347,9 @@ namespace MepResizer.Revit
         }
 
         /// <summary>
-        /// Applies the ticked results: resizes the pipes or ducts, switches the fittings,
-        /// valves, dampers and air terminals to their new type, and writes the shared parameters.
+        /// Applies the ticked results: resizes the pipes or ducts, switches size-coded
+        /// fittings to their new type or resizes connector-driven fittings, and writes the
+        /// shared parameters.
         /// Flow inputs are used for this sizing run only and are not written to family parameters.
         /// </summary>
         public ApplySummary Apply(SizingReport report)
@@ -366,7 +368,8 @@ namespace MepResizer.Revit
                     string error;
                     parametersBound = SharedParameters.EnsureBound(_doc, _doc.Application, _settings.SharedParameterGroup, _domain, out error);
                     if (!parametersBound)
-                        summary.Messages.Add("The shared parameters were not created: " + error);
+                        summary.Messages.Add("The shared parameters were not created: " + error +
+                            " The size changes were still applied.");
                 }
 
                 foreach (PipeSizingResult result in report.Pipes)
@@ -403,9 +406,23 @@ namespace MepResizer.Revit
                     }
                 }
 
+                // Let Revit propagate the new pipe diameters to their connectors before the
+                // fitting pass reads or writes those connectors.
+                try
+                {
+                    _doc.Regenerate();
+                }
+                catch (Exception)
+                {
+                }
+
                 foreach (FittingResult result in report.Fittings)
                 {
-                    if (result.CanApply) ResizeFitting(result, summary);
+                    if (!result.CanApply) continue;
+                    if ((result.Status & FittingStatus.ConnectorResize) != 0)
+                        ResizeFittingConnectors(result, summary);
+                    else
+                        ResizeFitting(result, summary);
                 }
 
                 transaction.Commit();
@@ -612,6 +629,113 @@ namespace MepResizer.Revit
                         {
                             // Keep reporting the original failure; the parent transaction will
                             // report any failure to commit the remaining changes.
+                        }
+                    }
+
+                    summary.FittingsFailed++;
+                    summary.Messages.Add(name + ": " + ex.Message);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Sets each round piping connector of a connector-driven fitting to the diameter
+        /// of the pipe on that side. The type is not changed. A connector whose size cannot
+        /// be set or verified rolls the whole item back.
+        /// </summary>
+        private void ResizeFittingConnectors(FittingResult result, ApplySummary summary)
+        {
+            string name = SizingEngine.DescribeFitting(result);
+            var instance = _doc.GetElement(result.Key) as FamilyInstance;
+            if (instance == null || instance.MEPModel == null || instance.MEPModel.ConnectorManager == null ||
+                result.ConnectorTargets == null || result.ConnectorTargets.Count == 0)
+            {
+                summary.FittingsFailed++;
+                summary.Messages.Add(name + ": the item or its connectors were not found in the model.");
+                return;
+            }
+
+            var connectors = new Dictionary<string, Connector>(StringComparer.Ordinal);
+            foreach (Connector connector in instance.MEPModel.ConnectorManager.Connectors)
+            {
+                if (connector == null || connector.Domain != Domain.DomainPiping) continue;
+                if (connector.ConnectorType == ConnectorType.Logical) continue;
+
+                string key = NetworkBuilder.PortKey(instance, connector);
+                if (!result.ConnectorTargets.ContainsKey(key)) continue;
+                if (connector.Shape != ConnectorProfileType.Round)
+                {
+                    summary.FittingsFailed++;
+                    summary.Messages.Add(name + ": a non-round connector cannot follow the pipe size.");
+                    return;
+                }
+
+                connectors[key] = connector;
+            }
+
+            if (connectors.Count != result.ConnectorTargets.Count)
+            {
+                summary.FittingsFailed++;
+                summary.Messages.Add(name + ": one or more connectors changed and could not be found again.");
+                return;
+            }
+
+            bool subTransactionStarted = false;
+            using (var subTransaction = new SubTransaction(_doc))
+            {
+                try
+                {
+                    subTransaction.Start();
+                    subTransactionStarted = true;
+
+                    // Revit parses connector dimensions with the current thread culture.
+                    CultureInfo original = CultureInfo.CurrentCulture;
+                    try
+                    {
+                        CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+                        foreach (KeyValuePair<string, double> target in result.ConnectorTargets)
+                            connectors[target.Key].Radius = RevitUnits.ToFeet(target.Value) / 2.0;
+                    }
+                    finally
+                    {
+                        CultureInfo.CurrentCulture = original;
+                    }
+
+                    _doc.Regenerate();
+
+                    foreach (KeyValuePair<string, double> target in result.ConnectorTargets)
+                    {
+                        double actual = ConnectorHelper.GetPipingConnectorSize(connectors[target.Key]);
+                        if (!(actual > 0.0) ||
+                            Math.Abs(actual - target.Value) > Math.Max(1e-4, target.Value * 0.02))
+                        {
+                            throw new InvalidOperationException("Revit did not accept the connector size " +
+                                FormatSize(target.Value) + ".");
+                        }
+                    }
+
+                    TransactionStatus status = subTransaction.Commit();
+                    subTransactionStarted = false;
+                    if (status == TransactionStatus.Committed)
+                    {
+                        summary.FittingsResized++;
+                    }
+                    else
+                    {
+                        summary.FittingsFailed++;
+                        summary.Messages.Add(name + ": Revit did not commit the connector resize; the item was left unchanged.");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (subTransactionStarted)
+                    {
+                        try
+                        {
+                            subTransaction.RollBack();
+                        }
+                        catch (Exception)
+                        {
                         }
                     }
 

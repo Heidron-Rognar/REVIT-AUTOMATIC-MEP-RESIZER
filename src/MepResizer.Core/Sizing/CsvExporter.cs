@@ -108,7 +108,7 @@ namespace MepResizer.Core.Sizing
                         Number(fitting.FlowM3s * 1000.0, "0.###"),
                         Number(fitting.Velocity, "0.###"),
                         fitting.HasCurrentSize ? Number(fitting.CurrentSizeM * 1000.0, "0.##") : string.Empty,
-                        fitting.HasTargetSize ? Number(fitting.TargetSizeM * 1000.0, "0.##") : string.Empty,
+                        ConnectorSizeText(fitting),
                         fitting.NewTypeName ?? string.Empty,
                         DescribeLoss(fitting),
                         Number(fitting.LossPa, "0.##"),
@@ -221,6 +221,47 @@ namespace MepResizer.Core.Sizing
             return size == null ? string.Empty : size.ToString();
         }
 
+        /// <summary>One value for a normal item, or every distinct connector size for a reducer.</summary>
+        private static string ConnectorSizeText(FittingResult fitting)
+        {
+            if (fitting == null || !fitting.HasTargetSize) return string.Empty;
+
+            FittingStatus unchanged =
+                FittingStatus.Ok | FittingStatus.DifferentSizes |
+                FittingStatus.SizeUnknown | FittingStatus.NoPipes;
+            if ((fitting.Status & unchanged) != 0) return string.Empty;
+
+            if ((fitting.Status & FittingStatus.ConnectorResize) == 0 ||
+                fitting.ConnectorTargets == null || fitting.ConnectorTargets.Count == 0)
+            {
+                return Number(fitting.TargetSizeM * 1000.0, "0.##");
+            }
+
+            var values = new List<double>();
+            foreach (double value in fitting.ConnectorTargets.Values)
+            {
+                if (!(value > 0.0)) continue;
+                bool duplicate = false;
+                foreach (double existing in values)
+                {
+                    if (Math.Abs(existing - value) <= Math.Max(1e-4, 0.005 * Math.Max(existing, value)))
+                    {
+                        duplicate = true;
+                        break;
+                    }
+                }
+
+                if (!duplicate) values.Add(value);
+            }
+
+            if (values.Count == 0) return Number(fitting.TargetSizeM * 1000.0, "0.##");
+            values.Sort();
+
+            var parts = new List<string>();
+            foreach (double value in values) parts.Add(Number(value * 1000.0, "0.##"));
+            return string.Join(" / ", parts.ToArray());
+        }
+
         public static string DescribeFittingStatus(FittingStatus status)
         {
             if (status == FittingStatus.None) return string.Empty;
@@ -228,6 +269,7 @@ namespace MepResizer.Core.Sizing
             var parts = new List<string>();
             if ((status & FittingStatus.Ok) != 0) parts.Add("OK");
             if ((status & FittingStatus.Resize) != 0) parts.Add("Type change");
+            if ((status & FittingStatus.ConnectorResize) != 0) parts.Add("Connectors follow pipes");
             if ((status & FittingStatus.NoMatchingType) != 0) parts.Add("No type for the new size");
             if ((status & FittingStatus.DifferentSizes) != 0) parts.Add("Connects different sizes");
             if ((status & FittingStatus.SizeUnknown) != 0) parts.Add("Size unknown");
@@ -236,7 +278,8 @@ namespace MepResizer.Core.Sizing
             if ((status & FittingStatus.NoLossData) != 0) parts.Add("No loss data");
             if ((status & FittingStatus.LossFromFamily) != 0) parts.Add("Loss from the family");
             if ((status & FittingStatus.LossFromTypical) != 0) parts.Add("Typical loss value");
-            if ((status & FittingStatus.LossMethodNotEvaluated) != 0) parts.Add("Family loss method not evaluated");
+            // An unsupported family loss method is described in the loss-basis column; it
+            // is not a sizing failure and should not crowd the status column.
             return string.Join("; ", parts.ToArray());
         }
 

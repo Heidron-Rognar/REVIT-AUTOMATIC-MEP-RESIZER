@@ -444,7 +444,8 @@ namespace MepResizer.Core.Sizing
             NetworkNode node = graph.Nodes[fitting.NodeIndex];
 
             fitting.Status &= ~(FittingStatus.Ok | FittingStatus.Resize | FittingStatus.NoMatchingType |
-                                FittingStatus.DifferentSizes | FittingStatus.SizeUnknown | FittingStatus.NoPipes);
+                                FittingStatus.DifferentSizes | FittingStatus.SizeUnknown |
+                                FittingStatus.NoPipes | FittingStatus.ConnectorResize);
             fitting.Notes = string.Empty;
             fitting.NewTypeKey = null;
             fitting.NewTypeName = null;

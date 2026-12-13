@@ -109,9 +109,9 @@ The **General** tab holds the unit system (SI or Imperial), the flow unit, the n
 3. Enter the required demand for each **open, uncapped pipe end**. Use **Show in Revit** or focus its field to select and zoom to the pipe ending there. A cap connected to the pipe is not shown as a demand.
 4. Choose a rule set and press **Calculate (Step 2)**.
 5. The **Pipes** tab shows every pipe: length, design flow, current size, proposed size, velocity, head loss and status. Pipes that can be resized are ticked. Flexible pipes are followed and reported, but never resized.
-6. The **Fittings and valves** tab lists every inline item on the runs, with its current size, the size it must take, the type it will switch to, its pressure loss and its status. An item is ticked only when a pipe it sits between is ticked.
+6. The **Fittings and valves** tab lists every inline item on the runs, with its current connector sizes, the sizes they must take, any type it will switch to, its pressure loss and its status. An item is ticked only when a pipe it sits between is ticked.
 7. The **Pressure loss** tab is the pressure loss report: every run from the equipment to an end, item by item, with the total and the limit.
-8. **Apply sizes (Step 3)** resizes the ticked pipes, switches the ticked fittings and valves to their new type, and writes the shared parameters. The source and stub-out flow inputs are only used for this sizing run. **Export CSV...** saves the report (pipes, fittings, run totals and run items).
+8. **Apply sizes (Step 3)** resizes the ticked pipes, switches size-coded fittings and valves to their new type, resizes the connectors of connector-driven items, and writes the shared parameters. The source and stub-out flow inputs are only used for this sizing run. **Export CSV...** saves the report (pipes, fittings, run totals and run items).
 
 ### 3. Size Ducts
 
@@ -144,16 +144,16 @@ The flow in each duct is determined exactly as for pipes: the ductwork is follow
 
 ### Fittings and valves
 
-Each fitting and inline accessory on a run follows the pipes it connects. When the pipes change size, the item is switched to the type of the same family whose size matches the new pipe size, and its pressure loss is calculated at the new size.
+Each fitting and inline accessory on a run follows the pipes it connects. Revit pipe families use two different size models, and the add-in handles both:
 
-* The size of a type is the diameter of its piping connectors. To read it, the add-in places a temporary instance of each type of the family, reads its connectors and removes it again; the transaction is rolled back, so the model is not changed.
-* When a family cannot be placed that way, the size is predicted from the size parameters and the names of its types (`DN80`, `80 mm`, `3"`, `80`), calibrated on the item as it is now. The result is then marked as not verified.
-* The pressure loss comes from the K or Cv coefficient of the family (connector, instance or type). When the family defines none, a typical coefficient is used if the rule set allows it; otherwise the item is reported as having no loss data and the run gets the allowance.
-* A loss table or a specific loss defined by a family is not evaluated; such an item is reported as having no loss data.
-* An item whose pipes end at different sizes (a reducer, or an item between pipes that keep different sizes) is left unchanged and listed.
-* An item whose family has no type of the new size is listed as "No type for the new size" and left unchanged.
-* After a type change the add-in checks the connectors of the item. If the new type does not have the expected size, the original type is restored and the item is reported.
-* Only the type is changed. The add-in does not change size parameters of the instance, and it does not move or reconnect anything itself.
+* **Connector-driven fittings** (most stock elbows, tees, reducers and accessories) have one family type and carry a diameter on each connector. The add-in reads every connector, follows the pipe on that side, and on Apply sets each round connector to the physical diameter of that pipe's selected size. A reducer or transition can therefore have different sizes on its two sides; it is no longer reported as "Size unknown" just because its connectors differ. The family type is not changed.
+* **Size-coded families** (for example a valve with `DN50`, `DN80` types) are switched to the type whose connectors have the required size. The size of a type is read from temporary instances of the family's types; when that is not possible, it is predicted from the size parameters and the names of its types (`DN80`, `80 mm`, `3"`, `80`), calibrated on the item as it is now. Such a proposal is marked as not verified.
+* Pipe connectors are physical diameters, while Revit's pipe `Diameter` parameter and size table use nominal diameters. When the model exposes connector diameters, the add-in uses the outer diameter of the selected size for fitting connectors and type matching; otherwise it falls back to the nominal diameter.
+* The pressure loss comes from the K or Cv coefficient of the family (connector, instance or type). When the family defines none, a typical coefficient is used if the rule set allows it; otherwise the item is reported as having no loss data and the run gets the allowance. A loss table or a specific loss defined by a family is not evaluated.
+* An item between pipes of different sizes is left unchanged only when its family needs a type change or its connectors cannot be resized. Otherwise each connector follows the pipe on its own side.
+* An item whose size-coded family has no type of the new size is listed as "No type for the new size" and left unchanged.
+* After a type change the add-in checks the connectors of the item. If the new type does not have the expected size, the original type is restored and the item is reported. After a connector resize every changed connector is checked in a subtransaction; if one cannot be set, the whole item is rolled back.
+* The add-in does not move or reconnect anything itself. It only changes pipe/duct sizes, size-coded family types, and the diameters of connector-driven piping fittings and accessories.
 
 ### Where the equipment flow comes from
 
@@ -191,7 +191,7 @@ For ducts it creates three more, bound to the Ducts and Flex Ducts categories:
 | Air Velocity | HVAC velocity | Mean air velocity in the duct |
 | Air Pressure Loss | HVAC pressure | Pressure drop along the duct |
 
-The definitions go into the project's shared parameter file when one is set; otherwise the add-in uses `%APPDATA%\MepResizer\MepResizerSharedParameters.txt`. Existing bindings are left alone, except that the pipe and duct categories are added when they are missing. Pipes and ducts that were not resized record the values of their current size.
+The add-in keeps its definitions in its own shared parameter file at `%APPDATA%\MepResizer\MepResizerSharedParameters.txt`, written as a UTF-16 tab-delimited Revit database. It temporarily points Revit at that file and restores the model's previous shared parameter setting afterwards, so an invalid, locked or network-based project shared parameter file cannot stop the sizing results from being applied. Existing bindings are left alone, except that the pipe and duct categories are added when they are missing. Pipes and ducts that were not resized record the values of their current size.
 
 ## Project layout
 
@@ -223,8 +223,8 @@ The tests need no test framework package; they cover the hydraulics against refe
 
 ## Verification status
 
-* The engine is covered by 197 tests, 58 of them for ducts. They run on every build in GitHub Actions.
+* The engine is covered by 199 tests, 57 of them for ducts. They run on every build in GitHub Actions.
 * Every pull request, and every push to `main` or a `v*` tag, is built with MSBuild on Windows for all six Revit versions (2022 to 2027) and packed into a zip.
 * The updater is tested on Windows against a local stand-in for the GitHub API, with PowerShell 7 and with Windows PowerShell 5.1: install, nothing to do, decline, accept, and replacing itself with a newer updater.
-* The add-in itself has not been run inside Revit. Try it on a copy of a model first. Connector-flow defaults, open-end detection and selection highlighting still need live-model validation, as do fitting sizes read from temporary instances and fitting type changes.
+* The add-in itself has not been run inside Revit. Try it on a copy of a model first. Connector-flow defaults, open-end detection and selection highlighting still need live-model validation, as do fitting sizes read from temporary instances, fitting type changes and direct connector resizes.
 * Duct sizing was written against the Revit API documentation, not against a live model. In particular, the assumption that the rectangular duct size table lists side lengths that can be combined freely, and that setting the width and height parameters resizes a rectangular duct, still has to be confirmed in a model with ducts.

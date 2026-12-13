@@ -789,7 +789,7 @@ namespace MepResizer.Revit.UI
                     break;
                 }
 
-                result.Apply = result.Changed && !string.IsNullOrEmpty(result.NewTypeKey) && pipeApplied;
+                result.Apply = result.HasProposal && pipeApplied;
                 _fittingRows.Add(new FittingRow(result, _settings, density, _domain));
             }
 
@@ -983,8 +983,8 @@ namespace MepResizer.Revit.UI
                 (_ducts ? " duct(s) resized." : " pipe(s) resized."));
             text.AppendLine(summary.FittingsResized.ToString(CultureInfo.CurrentCulture) +
                 (_ducts
-                    ? " fitting(s), damper(s) or air terminal(s) switched to their new type."
-                    : " fitting(s) or valve(s) switched to their new type."));
+                    ? " fitting(s), damper(s) or air terminal(s) resized."
+                    : " fitting(s) or valve(s) resized."));
 
             if (_settings.WriteSharedParameters)
                 text.AppendLine(summary.ParametersWritten.ToString(CultureInfo.CurrentCulture) +
@@ -1002,7 +1002,8 @@ namespace MepResizer.Revit.UI
             }
 
             MessageBox.Show(text.ToString(), Title, MessageBoxButton.OK,
-                summary.ResizeFailed > 0 || summary.ParametersFailed > 0 || summary.FittingsFailed > 0
+                summary.Messages.Count > 0 || summary.ResizeFailed > 0 ||
+                summary.ParametersFailed > 0 || summary.FittingsFailed > 0
                     ? MessageBoxImage.Warning
                     : MessageBoxImage.Information);
 

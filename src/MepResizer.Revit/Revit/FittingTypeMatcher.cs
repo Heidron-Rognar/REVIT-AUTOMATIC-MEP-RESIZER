@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Plumbing;
 using MepResizer.Core.Hydraulics;
@@ -18,8 +19,11 @@ namespace MepResizer.Revit
     /// its types ("DN80", "80 mm", "3\"", "80"), calibrated on the item as it is now; such a
     /// proposal is marked as not verified, and ResizerService checks the connectors after the
     /// type change and restores the original type when they do not fit.
+    ///
+    /// Most stock pipe fittings have one connector-driven type instead of a type per size.
+    /// Those are recognised separately and their round connectors are resized in place.
     /// </summary>
-    internal sealed class FittingTypeMatcher : IFittingTypeProvider
+    internal sealed class FittingTypeMatcher : IFittingTypeProvider, IFittingConnectorProvider
     {
         private const int MaxProbesPerFamily = 120;
 
@@ -90,6 +94,128 @@ namespace MepResizer.Revit
         {
             double size = ConnectorHelper.GetPipingSize(element);
             return size > 0.0 && Math.Abs(size - targetSizeM) <= Math.Max(1e-4, targetSizeM * MatchTolerance);
+        }
+
+        /// <summary>
+        /// Stock pipe fittings normally carry their diameter on each connector rather than
+        /// in a family type. Those items can follow the connected pipes directly. Families
+        /// with several size-coded types are left to the normal type-change path.
+        /// </summary>
+        public FittingTypeProposal ProposeConnectorResize(
+            NetworkNode node,
+            IDictionary<string, double> targetSizesByPort)
+        {
+            if (node == null || targetSizesByPort == null || targetSizesByPort.Count == 0) return null;
+
+            var instance = _doc.GetElement(node.Key) as FamilyInstance;
+            if (instance == null || instance.MEPModel == null) return null;
+
+            FamilySymbol current = instance.Symbol;
+            Family family = current != null ? current.Family : null;
+            if (family == null || HasSizeCodedTypes(family, instance, current, node)) return null;
+
+            var portKeys = new HashSet<string>(StringComparer.Ordinal);
+            int knownConnectors = 0;
+            foreach (NetworkPort port in node.Ports)
+            {
+                if (!(port.SizeM > 0.0))
+                {
+                    if (port.IsConnected) return null;
+                    continue;
+                }
+
+                portKeys.Add(string.IsNullOrEmpty(port.Key)
+                    ? node.Key + "|port:" + port.Index.ToString(CultureInfo.InvariantCulture)
+                    : port.Key);
+                knownConnectors++;
+            }
+
+            if (knownConnectors == 0) return null;
+            foreach (KeyValuePair<string, double> target in targetSizesByPort)
+            {
+                if (!(target.Value > 0.0) || !portKeys.Contains(target.Key)) return null;
+            }
+
+            return new FittingTypeProposal
+            {
+                ResizeConnectors = true,
+                SizeVerified = true
+            };
+        }
+
+        /// <summary>
+        /// True when the family exposes several distinct size designations or probed
+        /// connector sizes. Such families need a type switch rather than a connector edit.
+        /// </summary>
+        private bool HasSizeCodedTypes(
+            Family family,
+            FamilyInstance instance,
+            FamilySymbol current,
+            NetworkNode node)
+        {
+            IList<FamilySymbol> symbols = _prober.GetSymbols(family);
+            if (symbols.Count < 2) return false;
+
+            double first = 0.0;
+            bool distinct = false;
+            foreach (FamilySymbol symbol in symbols)
+            {
+                double value = SizeCodedValue(symbol);
+                if (!(value > 0.0)) continue;
+                if (!(first > 0.0)) first = value;
+                else if (Math.Abs(value - first) > Math.Max(1e-6, 0.01 * Math.Max(value, first))) distinct = true;
+            }
+
+            if (distinct) return true;
+            if (!(node.SizeM > 0.0)) return false;
+
+            IDictionary<ElementId, double> probed = GetProbedSizes(family, instance, current, node.SizeM);
+            if (probed == null) return false;
+
+            double smallest = 0.0;
+            double largest = 0.0;
+            foreach (double size in probed.Values)
+            {
+                if (!(size > 0.0)) continue;
+                if (!(smallest > 0.0) || size < smallest) smallest = size;
+                if (size > largest) largest = size;
+            }
+
+            return smallest > 0.0 &&
+                   Math.Abs(largest - smallest) > Math.Max(1e-4, smallest * MatchTolerance);
+        }
+
+        /// <summary>A size designation encoded in a type's name or parameters, or zero.</summary>
+        private static double SizeCodedValue(FamilySymbol symbol)
+        {
+            if (symbol == null) return 0.0;
+
+            double meters;
+            if (PipeSizeText.TryParse(symbol.Name, out meters)) return meters;
+
+            double bare;
+            if (double.TryParse(symbol.Name.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out bare) && bare > 0.0)
+                return bare;
+
+            double diameter = ReadDiameter(symbol);
+            if (diameter > 0.0) return diameter;
+
+            foreach (string name in DesignationParameterNames)
+            {
+                Parameter parameter = Lookup(symbol, name);
+                if (parameter == null || !parameter.HasValue) continue;
+
+                if (parameter.StorageType == StorageType.String &&
+                    PipeSizeText.TryParse(parameter.AsString(), out meters)) return meters;
+
+                if (parameter.StorageType != StorageType.Double) continue;
+                double value = parameter.AsDouble();
+                ForgeTypeId dataType = parameter.Definition != null ? parameter.Definition.GetDataType() : null;
+                if (value > 0.0 && dataType != null && UnitUtils.IsMeasurableSpec(dataType))
+                    return RevitUnits.ToMeters(value);
+            }
+
+            return 0.0;
         }
 
         // ---- sizes read from the model ------------------------------------------------

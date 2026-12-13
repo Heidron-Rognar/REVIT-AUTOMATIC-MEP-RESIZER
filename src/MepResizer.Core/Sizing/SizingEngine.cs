@@ -30,7 +30,7 @@ namespace MepResizer.Core.Sizing
 
         public static SizingReport Size(NetworkGraph graph, RuleSet rules, double rootFlowM3s)
         {
-            return Size(graph, rules, rootFlowM3s, null);
+            return Size(graph, rules, rootFlowM3s, null, null);
         }
 
         /// <summary>
@@ -43,6 +43,21 @@ namespace MepResizer.Core.Sizing
             RuleSet rules,
             double rootFlowM3s,
             IFittingTypeProvider typeProvider)
+        {
+            return Size(graph, rules, rootFlowM3s, typeProvider, null);
+        }
+
+        /// <summary>
+        /// Sizes a network. <paramref name="connectorProvider"/> recognises pipe items
+        /// whose connector diameters follow the pipes directly instead of requiring a
+        /// size-coded family type.
+        /// </summary>
+        public static SizingReport Size(
+            NetworkGraph graph,
+            RuleSet rules,
+            double rootFlowM3s,
+            IFittingTypeProvider typeProvider,
+            IFittingConnectorProvider connectorProvider)
         {
             if (graph == null) throw new ArgumentNullException(nameof(graph));
             if (rules == null) throw new ArgumentNullException(nameof(rules));
@@ -130,7 +145,7 @@ namespace MepResizer.Core.Sizing
             // Fittings and inline accessories.
             var fittings = new List<FittingResult>();
             var fittingByNode = new Dictionary<int, FittingResult>();
-            List<int>[] adjacency = BuildAdjacency(graph);
+            List<NetworkEdge>[] edgesByNode = BuildEdgeAdjacency(graph);
 
             foreach (NetworkNode node in graph.Nodes)
             {
@@ -158,7 +173,7 @@ namespace MepResizer.Core.Sizing
             }
 
             foreach (FittingResult fitting in fittings)
-                EvaluateFitting(graph, rules, fluid, typeProvider, adjacency, results, fitting);
+                EvaluateFitting(graph, rules, fluid, typeProvider, connectorProvider, edgesByNode, results, fitting);
 
             // Pressure loss from the equipment to every end of the run.
             BuildPaths(graph, rules, solution, report);
@@ -166,7 +181,7 @@ namespace MepResizer.Core.Sizing
             if (rules.MaxTotalHeadLossPa.HasValue)
             {
                 ApplyTotalHeadLossRule(
-                    graph, rules, fluid, friction, typeProvider, adjacency,
+                    graph, rules, fluid, friction, typeProvider, connectorProvider, edgesByNode,
                     results, candidates, fittingByNode, report);
             }
 
@@ -197,6 +212,7 @@ namespace MepResizer.Core.Sizing
                 HasCurrentSize = node.NominalDiameterM > 0.0,
                 CurrentNominalM = node.NominalDiameterM,
                 CurrentInnerM = node.InnerDiameterM,
+                CurrentConnectorM = node.ConnectorDiameterM,
                 FlowBasis = FlowBasis.None,
                 Notes = string.Empty
             };
@@ -352,6 +368,7 @@ namespace MepResizer.Core.Sizing
             result.HasNewSize = true;
             result.NewNominalM = size.NominalDiameterM;
             result.NewInnerM = size.InnerDiameterM;
+            result.NewConnectorM = size.OuterDiameterM;
             result.Velocity = HydraulicCalculator.Velocity(flow, size.InnerDiameterM);
             result.GradientPaPerM = HydraulicCalculator.HeadLossGradientPaPerM(flow, size.InnerDiameterM, fluid, friction);
             result.HeadLossPa = result.GradientPaPerM * result.LengthM;
@@ -371,39 +388,155 @@ namespace MepResizer.Core.Sizing
 
         // ---- fittings and valves ---------------------------------------------------------
 
-        private static List<int>[] BuildAdjacency(NetworkGraph graph)
+        private static List<NetworkEdge>[] BuildEdgeAdjacency(NetworkGraph graph)
         {
             int count = graph.Nodes.Count;
-            var adjacency = new List<int>[count];
-            for (int i = 0; i < count; i++) adjacency[i] = new List<int>();
+            var edgesByNode = new List<NetworkEdge>[count];
+            for (int i = 0; i < count; i++) edgesByNode[i] = new List<NetworkEdge>();
 
             foreach (NetworkEdge edge in graph.Edges)
             {
-                adjacency[edge.NodeA].Add(edge.NodeB);
-                adjacency[edge.NodeB].Add(edge.NodeA);
+                edgesByNode[edge.NodeA].Add(edge);
+                edgesByNode[edge.NodeB].Add(edge);
             }
 
-            return adjacency;
+            return edgesByNode;
+        }
+
+        private sealed class FittingEdgeSearch
+        {
+            public int NodeIndex;
+            public NetworkEdge Edge;
+        }
+
+        private static int OtherNode(NetworkEdge edge, int nodeIndex)
+        {
+            return edge.NodeA == nodeIndex ? edge.NodeB : edge.NodeA;
+        }
+
+        private static int LocalPort(NetworkEdge edge, int nodeIndex)
+        {
+            return edge.NodeA == nodeIndex ? edge.PortA : edge.PortB;
         }
 
         /// <summary>
-        /// Works out which pipes a fitting or valve sits between, the size it must have to
-        /// match them, the type it switches to and its pressure loss. Called again whenever
-        /// a pipe next to the item changes size.
+        /// Pipes reached from one port of a fitting, through a chain of fittings but not
+        /// through the fitting itself. This keeps the two sides of a reducer separate.
+        /// </summary>
+        private static IList<int> PipesBeyondPort(
+            NetworkGraph graph,
+            int nodeIndex,
+            int portIndex,
+            List<NetworkEdge>[] edgesByNode)
+        {
+            var pipes = new List<int>();
+            var visited = new HashSet<int>();
+            var queue = new Queue<FittingEdgeSearch>();
+            visited.Add(nodeIndex);
+
+            foreach (NetworkEdge edge in edgesByNode[nodeIndex])
+            {
+                if (LocalPort(edge, nodeIndex) == portIndex)
+                    queue.Enqueue(new FittingEdgeSearch { NodeIndex = nodeIndex, Edge = edge });
+            }
+
+            while (queue.Count > 0)
+            {
+                FittingEdgeSearch frame = queue.Dequeue();
+                int neighbour = OtherNode(frame.Edge, frame.NodeIndex);
+                NodeKind kind = graph.Nodes[neighbour].Kind;
+
+                if (kind == NodeKind.Pipe)
+                {
+                    if (!pipes.Contains(neighbour)) pipes.Add(neighbour);
+                    continue;
+                }
+
+                if (kind != NodeKind.PassThrough || !visited.Add(neighbour)) continue;
+
+                foreach (NetworkEdge next in edgesByNode[neighbour])
+                {
+                    if (object.ReferenceEquals(next, frame.Edge)) continue;
+                    queue.Enqueue(new FittingEdgeSearch { NodeIndex = neighbour, Edge = next });
+                }
+            }
+
+            return pipes;
+        }
+
+        private static string PortKey(NetworkNode node, NetworkPort port)
+        {
+            return !string.IsNullOrEmpty(port.Key)
+                ? port.Key
+                : (node.Key ?? "#" + node.Index.ToString(CultureInfo.InvariantCulture)) +
+                  "|port:" + port.Index.ToString(CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>
+        /// Diameter a fitting connector must have. Revit's pipe connector is a physical
+        /// diameter (normally the outer diameter), while the sizing table stores a nominal
+        /// diameter. Use the table's outer diameter when the model exposed connector sizes;
+        /// otherwise fall back to the nominal value so simple networks remain usable.
+        /// </summary>
+        private static double ConnectorSizeForPipe(PipeSizingResult result)
+        {
+            if (result == null) return 0.0;
+
+            if (result.CurrentConnectorM > 0.0)
+            {
+                if (result.HasNewSize)
+                {
+                    if (result.NewConnectorM > 0.0) return result.NewConnectorM;
+                    if (result.CurrentNominalM > 0.0)
+                        return result.NewNominalM * result.CurrentConnectorM / result.CurrentNominalM;
+                }
+                else
+                {
+                    return result.CurrentConnectorM;
+                }
+            }
+
+            return result.HasNewSize ? result.NewNominalM : result.CurrentNominalM;
+        }
+
+        /// <summary>Smallest flowing pipe bore around an item, used for its loss velocity.</summary>
+        private static double InnerForFittingLoss(
+            Dictionary<int, PipeSizingResult> results,
+            IList<int> reachedPipes)
+        {
+            double inner = 0.0;
+            foreach (int index in reachedPipes)
+            {
+                PipeSizingResult result;
+                if (!results.TryGetValue(index, out result) || !(result.FlowM3s > 0.0)) continue;
+
+                double candidate = InnerOf(result);
+                if (candidate > 0.0 && (!(inner > 0.0) || candidate < inner)) inner = candidate;
+            }
+
+            return inner;
+        }
+
+        /// <summary>
+        /// Works out which pipes a fitting or valve sits between, the size each connector
+        /// must have, whether a type change or a connector resize is needed, and its
+        /// pressure loss. Called again whenever a pipe next to the item changes size.
         /// </summary>
         private static void EvaluateFitting(
             NetworkGraph graph,
             RuleSet rules,
             FluidProperties fluid,
             IFittingTypeProvider typeProvider,
-            List<int>[] adjacency,
+            IFittingConnectorProvider connectorProvider,
+            List<NetworkEdge>[] edgesByNode,
             Dictionary<int, PipeSizingResult> results,
             FittingResult fitting)
         {
             NetworkNode node = graph.Nodes[fitting.NodeIndex];
 
             fitting.Status &= ~(FittingStatus.Ok | FittingStatus.Resize | FittingStatus.NoMatchingType |
-                                FittingStatus.DifferentSizes | FittingStatus.SizeUnknown | FittingStatus.NoPipes);
+                                FittingStatus.DifferentSizes | FittingStatus.SizeUnknown |
+                                FittingStatus.NoPipes | FittingStatus.ConnectorResize);
             fitting.Notes = string.Empty;
             fitting.NewTypeKey = null;
             fitting.NewTypeName = null;
@@ -412,6 +545,14 @@ namespace MepResizer.Core.Sizing
             fitting.LossData = node.Loss;
             fitting.ReachedPipes.Clear();
             fitting.PipeKeys.Clear();
+            fitting.CurrentConnectorSizes = new Dictionary<string, double>(StringComparer.Ordinal);
+            fitting.ConnectorTargets = new Dictionary<string, double>(StringComparer.Ordinal);
+
+            foreach (NetworkPort port in node.Ports)
+            {
+                double current = port.SizeM > 0.0 ? port.SizeM : node.SizeM;
+                if (current > 0.0) fitting.CurrentConnectorSizes[PortKey(node, port)] = current;
+            }
 
             // Pipes reached through a chain of fittings (valve - flange - pipe).
             var seen = new HashSet<int>();
@@ -422,8 +563,9 @@ namespace MepResizer.Core.Sizing
             while (queue.Count > 0)
             {
                 int current = queue.Dequeue();
-                foreach (int neighbour in adjacency[current])
+                foreach (NetworkEdge edge in edgesByNode[current])
                 {
+                    int neighbour = OtherNode(edge, current);
                     NodeKind kind = graph.Nodes[neighbour].Kind;
                     if (kind == NodeKind.Pipe)
                     {
@@ -439,7 +581,7 @@ namespace MepResizer.Core.Sizing
             foreach (int index in fitting.ReachedPipes)
                 fitting.PipeKeys.Add(graph.Nodes[index].Key);
 
-            // The pipe with the largest flow sets the flow and the velocity of the item.
+            // The pipe with the largest flow sets the flow of the item.
             PipeSizingResult reference = null;
             foreach (int index in fitting.ReachedPipes)
             {
@@ -451,56 +593,137 @@ namespace MepResizer.Core.Sizing
             fitting.FlowM3s = reference != null ? reference.FlowM3s : 0.0;
             if (reference != null) fitting.SystemName = reference.SystemName;
 
-            // The size the item must have: the common size of the pipes it connects.
-            double target = 0.0;
+            // Common size of every pipe around the fitting, for type-coded families.
+            double commonTarget = 0.0;
             bool mixed = false;
             bool unknown = false;
 
             foreach (int index in fitting.ReachedPipes)
             {
-                PipeSizingResult result = results[index];
-                double size = result.HasNewSize ? result.NewNominalM : result.CurrentNominalM;
+                double size = ConnectorSizeForPipe(results[index]);
                 if (!(size > 0.0))
                 {
                     unknown = true;
                     continue;
                 }
 
-                if (!(target > 0.0)) target = size;
-                else if (!SameSize(size, target)) mixed = true;
+                if (!(commonTarget > 0.0)) commonTarget = size;
+                else if (!SameSize(size, commonTarget)) mixed = true;
             }
+
+            // Target of each connector: follow the pipe on that side, even when the two
+            // sides have different sizes (a reducer or transition).
+            double smallestTarget = 0.0;
+            double largestTarget = 0.0;
+            bool unknownSide = false;
+
+            foreach (NetworkPort port in node.Ports)
+            {
+                if (!port.IsConnected) continue;
+
+                IList<int> pipes = PipesBeyondPort(graph, node.Index, port.Index, edgesByNode);
+                if (pipes.Count == 0) continue;
+
+                double portTarget = 0.0;
+                bool portMixed = false;
+                bool portUnknown = false;
+
+                foreach (int index in pipes)
+                {
+                    double size = ConnectorSizeForPipe(results[index]);
+                    if (!(size > 0.0))
+                    {
+                        portUnknown = true;
+                        continue;
+                    }
+
+                    if (!(portTarget > 0.0)) portTarget = size;
+                    else if (!SameSize(size, portTarget)) portMixed = true;
+                }
+
+                if (portUnknown || portMixed || !(portTarget > 0.0))
+                {
+                    unknownSide = true;
+                    continue;
+                }
+
+                fitting.ConnectorTargets[PortKey(node, port)] = portTarget;
+                if (!(smallestTarget > 0.0) || portTarget < smallestTarget) smallestTarget = portTarget;
+                if (portTarget > largestTarget) largestTarget = portTarget;
+            }
+
+            fitting.HasTargetSize = fitting.ConnectorTargets.Count > 0;
+            fitting.TargetSizeM = smallestTarget;
+            bool mixedTargets = smallestTarget > 0.0 && !SameSize(smallestTarget, largestTarget);
+
+            bool needsConnectorResize = false;
+            foreach (KeyValuePair<string, double> target in fitting.ConnectorTargets)
+            {
+                double current;
+                if (!fitting.CurrentConnectorSizes.TryGetValue(target.Key, out current) ||
+                    !SameSize(current, target.Value))
+                {
+                    needsConnectorResize = true;
+                    break;
+                }
+            }
+
+            FittingTypeProposal connectorProposal = null;
+            if (needsConnectorResize && connectorProvider != null && fitting.CurrentConnectorSizes.Count > 0)
+                connectorProposal = connectorProvider.ProposeConnectorResize(node, fitting.ConnectorTargets);
+
+            bool connectorsAlreadyMatch = fitting.ConnectorTargets.Count > 0 && !needsConnectorResize;
 
             if (fitting.ReachedPipes.Count == 0)
             {
                 fitting.Status |= FittingStatus.NoPipes;
                 fitting.Notes = "No pipe is connected to this item.";
             }
-            else if (unknown)
+            else if (unknown || fitting.ConnectorTargets.Count == 0 || unknownSide)
             {
                 fitting.Status |= FittingStatus.SizeUnknown;
-                fitting.Notes = "The size of a connected pipe is not known.";
+                fitting.Notes = unknownSide
+                    ? "The size required on one side of this item could not be determined."
+                    : "The size of a connected pipe is not known.";
             }
-            else if (mixed)
+            else if (connectorsAlreadyMatch)
+            {
+                fitting.Status |= FittingStatus.Ok;
+                fitting.HasTargetSize = false;
+                fitting.TargetSizeM = 0.0;
+                fitting.ConnectorTargets.Clear();
+            }
+            else if (connectorProposal != null && connectorProposal.ResizeConnectors)
+            {
+                fitting.Status |= FittingStatus.ConnectorResize;
+                fitting.Notes = mixedTargets
+                    ? "Each connector follows the pipe on its side; the item connects different sizes."
+                    : "The round connectors follow the connected pipes; no type change is needed.";
+            }
+            else if (mixed || mixedTargets)
             {
                 fitting.Status |= FittingStatus.DifferentSizes;
                 fitting.Notes = "The pipes on either side have different sizes; the item is left unchanged. " +
                                 "Check that it is a reducer or reducing fitting for these sizes.";
             }
-            else if (!fitting.HasCurrentSize)
+            else if (!fitting.HasCurrentSize && fitting.CurrentConnectorSizes.Count == 0)
             {
                 fitting.Status |= FittingStatus.SizeUnknown;
                 fitting.Notes = "The size of the item could not be read from its connectors.";
             }
-            else if (SameSize(target, fitting.CurrentSizeM))
+            else if (SameSize(commonTarget, fitting.CurrentSizeM))
             {
                 fitting.Status |= FittingStatus.Ok;
+                fitting.HasTargetSize = false;
+                fitting.TargetSizeM = 0.0;
+                fitting.ConnectorTargets.Clear();
             }
             else
             {
                 fitting.HasTargetSize = true;
-                fitting.TargetSizeM = target;
+                fitting.TargetSizeM = commonTarget;
 
-                FittingTypeProposal proposal = typeProvider != null ? typeProvider.Propose(node, target) : null;
+                FittingTypeProposal proposal = typeProvider != null ? typeProvider.Propose(node, commonTarget) : null;
                 if (proposal != null && !string.IsNullOrEmpty(proposal.TypeKey))
                 {
                     fitting.Status |= FittingStatus.Resize;
@@ -520,14 +743,14 @@ namespace MepResizer.Core.Sizing
                 }
             }
 
-            UpdateFittingLoss(node, rules, fluid, reference, fitting);
+            UpdateFittingLoss(node, rules, fluid, InnerForFittingLoss(results, fitting.ReachedPipes), fitting);
         }
 
         private static void UpdateFittingLoss(
             NetworkNode node,
             RuleSet rules,
             FluidProperties fluid,
-            PipeSizingResult reference,
+            double innerDiameterM,
             FittingResult fitting)
         {
             fitting.Status &= ~(FittingStatus.NoFlow | FittingStatus.NoLossData | FittingStatus.LossFromFamily |
@@ -538,7 +761,7 @@ namespace MepResizer.Core.Sizing
                 : null;
 
             FittingLoss loss = FittingLossCalculator.Calculate(
-                fitting.LossData, typical, fitting.FlowM3s, InnerOf(reference), fluid.DensityKgPerM3);
+                fitting.LossData, typical, fitting.FlowM3s, innerDiameterM, fluid.DensityKgPerM3);
 
             fitting.Velocity = loss.Velocity;
             fitting.LossPa = loss.LossPa;
@@ -634,7 +857,8 @@ namespace MepResizer.Core.Sizing
             FluidProperties fluid,
             FrictionModel friction,
             IFittingTypeProvider typeProvider,
-            List<int>[] adjacency,
+            IFittingConnectorProvider connectorProvider,
+            List<NetworkEdge>[] edgesByNode,
             Dictionary<int, PipeSizingResult> results,
             Dictionary<int, IList<PipeSize>> candidates,
             Dictionary<int, FittingResult> fittingByNode,
@@ -765,7 +989,8 @@ namespace MepResizer.Core.Sizing
                         break;
                     }
 
-                    if (touches) EvaluateFitting(graph, rules, fluid, typeProvider, adjacency, results, fitting);
+                    if (touches) EvaluateFitting(
+                        graph, rules, fluid, typeProvider, connectorProvider, edgesByNode, results, fitting);
                 }
             }
         }

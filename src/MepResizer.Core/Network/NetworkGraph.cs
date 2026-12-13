@@ -61,6 +61,13 @@ namespace MepResizer.Core.Network
         public bool IsConnected { get; set; }
 
         /// <summary>
+        /// Diameter of this round connector in metres, read from the source model.
+        /// Zero when the size is unknown or the connector is not round. Reducers and
+        /// transitions keep a different value on each port.
+        /// </summary>
+        public double SizeM { get; set; }
+
+        /// <summary>
         /// Optional design flow assigned to this port of the root equipment, in m3/s.
         /// When absent, the network solver uses the equipment's overall flow for the port.
         /// Zero is a known no-flow value.
@@ -95,6 +102,13 @@ namespace MepResizer.Core.Network
 
         /// <summary>Current inner diameter in metres (0 when unknown).</summary>
         public double InnerDiameterM { get; set; }
+
+        /// <summary>
+        /// Diameter of a pipe's physical connectors in metres (normally its outer
+        /// diameter). Zero when the model did not expose it. Fittings keep their connector
+        /// diameters on <see cref="NetworkPort.SizeM"/> instead.
+        /// </summary>
+        public double ConnectorDiameterM { get; set; }
 
         /// <summary>Where the candidate sizes came from, shown in the report.</summary>
         public string SizeSource { get; set; }

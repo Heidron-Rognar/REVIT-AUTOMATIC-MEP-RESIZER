@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using MepResizer.Core.Network;
 using MepResizer.Core.Rules;
 using MepResizer.Core.Sizing;
@@ -42,7 +44,7 @@ namespace MepResizer.Revit.UI
         /// <summary>False for items that stay as they are.</summary>
         public bool CanApply
         {
-            get { return _result.Changed && !string.IsNullOrEmpty(_result.NewTypeKey); }
+            get { return _result.HasProposal; }
         }
 
         public string Equipment { get { return _result.EquipmentName; } }
@@ -59,6 +61,8 @@ namespace MepResizer.Revit.UI
             get
             {
                 if (_result.CurrentDuctSize != null) return _result.CurrentDuctSize.Format(SizeUnit);
+                if (_result.CurrentConnectorSizes != null && _result.CurrentConnectorSizes.Count > 0)
+                    return FormatConnectorSizes(_result.CurrentConnectorSizes);
                 return _result.HasCurrentSize ? FormatSize(_result.CurrentSizeM) : "-";
             }
         }
@@ -69,6 +73,12 @@ namespace MepResizer.Revit.UI
             {
                 if (!_result.Changed || !_result.HasTargetSize) return "-";
                 if (_result.TargetDuctSize != null) return _result.TargetDuctSize.Format(SizeUnit);
+                if ((_result.Status & FittingStatus.ConnectorResize) != 0 &&
+                    _result.ConnectorTargets != null && _result.ConnectorTargets.Count > 0)
+                {
+                    return FormatConnectorSizes(_result.ConnectorTargets);
+                }
+
                 return FormatSize(_result.TargetSizeM);
             }
         }
@@ -138,6 +148,36 @@ namespace MepResizer.Revit.UI
             LengthUnit unit = SizeUnit;
             return UnitConverter.FormatWithUnit(
                 UnitConverter.LengthFromSi(meters, unit), 1, UnitConverter.Symbol(unit));
+        }
+
+        /// <summary>Shows the distinct connector diameters of a reducer or transition.</summary>
+        private string FormatConnectorSizes(IDictionary<string, double> sizes)
+        {
+            if (sizes == null || sizes.Count == 0) return "-";
+
+            var values = new List<double>();
+            foreach (double value in sizes.Values)
+            {
+                if (!(value > 0.0)) continue;
+                bool duplicate = false;
+                foreach (double existing in values)
+                {
+                    if (Math.Abs(existing - value) <= Math.Max(1e-4, 0.005 * Math.Max(existing, value)))
+                    {
+                        duplicate = true;
+                        break;
+                    }
+                }
+
+                if (!duplicate) values.Add(value);
+            }
+
+            if (values.Count == 0) return "-";
+            values.Sort();
+
+            var parts = new List<string>();
+            foreach (double value in values) parts.Add(FormatSize(value));
+            return string.Join(" / ", parts.ToArray());
         }
     }
 }

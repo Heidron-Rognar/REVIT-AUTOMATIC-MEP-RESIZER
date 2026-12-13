@@ -290,6 +290,11 @@ namespace MepResizer.Revit
                     NetworkPort port = node.AddPort(direction, connector.IsConnected);
                     port.Key = PortKey(element, connector);
                     port.Name = PortName(direction, ordinal);
+                    port.SizeM = _domain == Domain.DomainPiping
+                        ? ConnectorHelper.GetPipingConnectorSize(connector)
+                        : 0.0;
+                    if (node.Kind == NodeKind.Pipe && !(node.ConnectorDiameterM > 0.0) && port.SizeM > 0.0)
+                        node.ConnectorDiameterM = port.SizeM;
                     if (node.Index == _graph.RootIndex && connector.IsConnected)
                         port.FlowM3s = ReadConnectorFlow(connector);
 
