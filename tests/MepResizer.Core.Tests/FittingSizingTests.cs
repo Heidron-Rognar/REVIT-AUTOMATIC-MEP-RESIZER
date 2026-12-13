@@ -397,6 +397,37 @@ namespace MepResizer.Core.Tests
         }
 
         [Test]
+        public void ConnectorDrivenItemCanFollowPipesWhenItsCurrentConnectorSizesAreUnreadable()
+        {
+            var b = new GraphBuilder("Pump");
+            b.AddRootPort(PortDirection.Out);
+            NetworkNode p1 = b.Pipe("P1", 10.0, 20.0, 16.0, connectorMm: 21.3);
+            NetworkNode item = b.Fitting("V1", family: "Connector-driven Valve", sizeMm: 0.0, accessory: true);
+            NetworkNode p2 = b.Pipe("P2", 10.0, 20.0, 16.0, connectorMm: 21.3);
+            b.Connect(b.Root, 0, p1, 0);
+            b.Connect(p1, 1, item, 0);
+            b.Connect(item, 1, p2, 0);
+            b.DeadEnd(p2, 1);
+
+            var types = new FakeTypes();
+            var connectors = new FakeConnectorResizer();
+            SizingReport report = SizingEngine.Size(b.Graph, Rules(), 0.001, types, connectors);
+            FittingResult result = report.Fittings[0];
+
+            Assert.True(report.Pipes[0].Changed, "The connected pipes have a new design size.");
+            Assert.Equal(0, result.CurrentConnectorSizes.Count,
+                "The family does not expose its current connector diameters.");
+            Assert.True(Has(result, FittingStatus.ConnectorResize),
+                "A missing current radius must not block a target derived from the pipes.");
+            Assert.True(result.HasProposal);
+            Assert.Equal(1, connectors.Requests);
+            Assert.Equal(0, types.Requests.Count);
+            Assert.Equal(2, result.ConnectorTargets.Count);
+            Assert.Equal(report.Pipes[0].NewConnectorM, result.ConnectorTargets["V1|port:0"], 1e-9);
+            Assert.Equal(report.Pipes[1].NewConnectorM, result.ConnectorTargets["V1|port:1"], 1e-9);
+        }
+
+        [Test]
         public void TypeProposalsUsePhysicalConnectorDiametersWhenKnown()
         {
             var b = new GraphBuilder("Pump");
