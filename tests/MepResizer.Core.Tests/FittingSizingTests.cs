@@ -360,11 +360,11 @@ namespace MepResizer.Core.Tests
             b.AddRootPort(PortDirection.Out);
             var firstSizes = new List<PipeSize> { new PipeSize(0.020, 0.016, 0.0213) };
             var secondSizes = new List<PipeSize> { new PipeSize(0.025, 0.020, 0.0267) };
-            NetworkNode p1 = b.Pipe("P1", 10.0, 20.0, 16.0, sizes: firstSizes, connectorMm: 21.3);
+            NetworkNode p1 = b.Pipe("P1", 10.0, 20.0, 16.0, sizes: firstSizes, connectorMm: 20.0);
             NetworkNode reducer = b.Fitting(
                 "R1", family: "B.I. Sch 40 Reducer", sizeMm: 15.0,
                 portSizesMm: new[] { 15.0, 20.0 });
-            NetworkNode p2 = b.Pipe("P2", 10.0, 25.0, 20.0, sizes: secondSizes, connectorMm: 26.7);
+            NetworkNode p2 = b.Pipe("P2", 10.0, 25.0, 20.0, sizes: secondSizes, connectorMm: 25.0);
             b.Connect(b.Root, 0, p1, 0);
             b.Connect(p1, 1, reducer, 0);
             b.Connect(reducer, 1, p2, 0);
@@ -384,8 +384,8 @@ namespace MepResizer.Core.Tests
             Assert.False(item.HasCurrentSize, "A reducer has no single common size.");
             Assert.Equal(2, item.CurrentConnectorSizes.Count);
             Assert.Equal(2, item.ConnectorTargets.Count);
-            Assert.Equal(0.0213, item.ConnectorTargets["R1|port:0"], 1e-9);
-            Assert.Equal(0.0267, item.ConnectorTargets["R1|port:1"], 1e-9);
+            Assert.Equal(0.020, item.ConnectorTargets["R1|port:0"], 1e-9);
+            Assert.Equal(0.025, item.ConnectorTargets["R1|port:1"], 1e-9);
             Assert.False(Has(item, FittingStatus.SizeUnknown));
             Assert.False(Has(item, FittingStatus.DifferentSizes));
             Assert.False(Has(item, FittingStatus.NoMatchingType));
