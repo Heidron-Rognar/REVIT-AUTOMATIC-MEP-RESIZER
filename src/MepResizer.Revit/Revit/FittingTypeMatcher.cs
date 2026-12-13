@@ -114,26 +114,33 @@ namespace MepResizer.Revit
             Family family = current != null ? current.Family : null;
             if (family == null || HasSizeCodedTypes(family, instance, current, node)) return null;
 
-            var portKeys = new HashSet<string>(StringComparer.Ordinal);
-            int knownConnectors = 0;
-            foreach (NetworkPort port in node.Ports)
+            // Do not require a readable *current* radius here. In some Revit families the
+            // connector is round and can be resized through its associated family parameter,
+            // but Connector.Radius reports zero before that parameter is written. The pipe
+            // targets are still sufficient; verify that each target key resolves to a real
+            // round connector on this instance instead.
+            var roundConnectorKeys = new HashSet<string>(StringComparer.Ordinal);
+            try
             {
-                if (!(port.SizeM > 0.0))
+                foreach (Connector connector in instance.MEPModel.ConnectorManager.Connectors)
                 {
-                    if (port.IsConnected) return null;
-                    continue;
-                }
+                    if (connector == null || connector.Domain != Domain.DomainPiping ||
+                        connector.ConnectorType == ConnectorType.Logical ||
+                        connector.Shape != ConnectorProfileType.Round)
+                        continue;
 
-                portKeys.Add(string.IsNullOrEmpty(port.Key)
-                    ? node.Key + "|port:" + port.Index.ToString(CultureInfo.InvariantCulture)
-                    : port.Key);
-                knownConnectors++;
+                    roundConnectorKeys.Add(NetworkBuilder.PortKey(instance, connector));
+                }
+            }
+            catch (Exception)
+            {
+                return null;
             }
 
-            if (knownConnectors == 0) return null;
+            if (roundConnectorKeys.Count == 0) return null;
             foreach (KeyValuePair<string, double> target in targetSizesByPort)
             {
-                if (!(target.Value > 0.0) || !portKeys.Contains(target.Key)) return null;
+                if (!(target.Value > 0.0) || !roundConnectorKeys.Contains(target.Key)) return null;
             }
 
             return new FittingTypeProposal

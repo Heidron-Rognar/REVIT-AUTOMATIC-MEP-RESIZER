@@ -669,7 +669,11 @@ namespace MepResizer.Core.Sizing
             }
 
             FittingTypeProposal connectorProposal = null;
-            if (needsConnectorResize && connectorProvider != null && fitting.CurrentConnectorSizes.Count > 0)
+            // A missing current connector diameter must not prevent a proposal: some Revit
+            // families expose a valid round connector and a writable size parameter even
+            // though Connector.Radius could not be read. The connected pipe still provides
+            // an unambiguous target, and the Revit provider verifies the connector itself.
+            if (needsConnectorResize && connectorProvider != null)
                 connectorProposal = connectorProvider.ProposeConnectorResize(node, fitting.ConnectorTargets);
 
             bool connectorsAlreadyMatch = fitting.ConnectorTargets.Count > 0 && !needsConnectorResize;
