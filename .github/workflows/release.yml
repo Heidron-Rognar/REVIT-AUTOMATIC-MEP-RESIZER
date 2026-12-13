@@ -171,7 +171,7 @@ jobs:
           - `MepResizerUpdate-v1.zip` is the updater. Extract it to a folder you keep and run `update.cmd`. It asks y/n, then installs the add-in for the Revit versions on your computer.
           - `MepResizer-R<version>.zip` is the add-in for one Revit version, to extract into %APPDATA%\Autodesk\Revit\Addins\<version>.
 
-          The add-in has not been run inside Revit yet: try it on a copy of a model.
+          The add-in has been run inside Revit on test models, but not every family configuration has been validated. Always try it on a copy of a model.
           NOTES
           )
 
