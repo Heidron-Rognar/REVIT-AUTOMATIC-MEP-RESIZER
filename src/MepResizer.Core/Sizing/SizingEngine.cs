@@ -368,7 +368,7 @@ namespace MepResizer.Core.Sizing
             result.HasNewSize = true;
             result.NewNominalM = size.NominalDiameterM;
             result.NewInnerM = size.InnerDiameterM;
-            result.NewConnectorM = size.OuterDiameterM;
+            result.NewConnectorM = size.NominalDiameterM;
             result.Velocity = HydraulicCalculator.Velocity(flow, size.InnerDiameterM);
             result.GradientPaPerM = HydraulicCalculator.HeadLossGradientPaPerM(flow, size.InnerDiameterM, fluid, friction);
             result.HeadLossPa = result.GradientPaPerM * result.LengthM;
@@ -473,30 +473,22 @@ namespace MepResizer.Core.Sizing
         }
 
         /// <summary>
-        /// Diameter a fitting connector must have. Revit's pipe connector is a physical
-        /// diameter (normally the outer diameter), while the sizing table stores a nominal
-        /// diameter. Use the table's outer diameter when the model exposed connector sizes;
-        /// otherwise fall back to the nominal value so simple networks remain usable.
+        /// Diameter a fitting connector must have. Revit pipe connectors are sized by the
+        /// pipe's nominal diameter (the Diameter parameter / segment nominal size), so the
+        /// fitting connector follows the nominal diameter of the pipe on that side.
         /// </summary>
         private static double ConnectorSizeForPipe(PipeSizingResult result)
         {
             if (result == null) return 0.0;
 
-            if (result.CurrentConnectorM > 0.0)
+            if (result.HasNewSize)
             {
-                if (result.HasNewSize)
-                {
-                    if (result.NewConnectorM > 0.0) return result.NewConnectorM;
-                    if (result.CurrentNominalM > 0.0)
-                        return result.NewNominalM * result.CurrentConnectorM / result.CurrentNominalM;
-                }
-                else
-                {
-                    return result.CurrentConnectorM;
-                }
+                if (result.NewNominalM > 0.0) return result.NewNominalM;
+                if (result.NewConnectorM > 0.0) return result.NewConnectorM;
             }
 
-            return result.HasNewSize ? result.NewNominalM : result.CurrentNominalM;
+            if (result.CurrentNominalM > 0.0) return result.CurrentNominalM;
+            return result.CurrentConnectorM;
         }
 
         /// <summary>Smallest flowing pipe bore around an item, used for its loss velocity.</summary>

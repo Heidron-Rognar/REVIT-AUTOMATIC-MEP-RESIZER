@@ -104,9 +104,9 @@ namespace MepResizer.Core.Network
         public double InnerDiameterM { get; set; }
 
         /// <summary>
-        /// Diameter of a pipe's physical connectors in metres (normally its outer
-        /// diameter). Zero when the model did not expose it. Fittings keep their connector
-        /// diameters on <see cref="NetworkPort.SizeM"/> instead.
+        /// Diameter of a pipe's connectors in metres (the nominal diameter). Zero when the
+        /// model did not expose it. Fittings keep their connector diameters on
+        /// <see cref="NetworkPort.SizeM"/> instead.
         /// </summary>
         public double ConnectorDiameterM { get; set; }
 

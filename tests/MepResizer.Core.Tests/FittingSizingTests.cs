@@ -428,15 +428,15 @@ namespace MepResizer.Core.Tests
         }
 
         [Test]
-        public void TypeProposalsUsePhysicalConnectorDiametersWhenKnown()
+        public void TypeProposalsUseNominalDiameters()
         {
             var b = new GraphBuilder("Pump");
             b.AddRootPort(PortDirection.Out);
             NetworkNode p1 = b.Pipe("P1", 10.0, 20.0, 20.96,
-                sizes: StandardPipeSizes.MetricSteelSchedule40(), connectorMm: 26.7);
-            NetworkNode valve = b.Fitting("V1", family: "Size-coded Valve", sizeMm: 26.7, accessory: true);
+                sizes: StandardPipeSizes.MetricSteelSchedule40(), connectorMm: 20.0);
+            NetworkNode valve = b.Fitting("V1", family: "Size-coded Valve", sizeMm: 20.0, accessory: true);
             NetworkNode p2 = b.Pipe("P2", 10.0, 20.0, 20.96,
-                sizes: StandardPipeSizes.MetricSteelSchedule40(), connectorMm: 26.7);
+                sizes: StandardPipeSizes.MetricSteelSchedule40(), connectorMm: 20.0);
             b.Connect(b.Root, 0, p1, 0);
             b.Connect(p1, 1, valve, 0);
             b.Connect(valve, 1, p2, 0);
@@ -445,12 +445,86 @@ namespace MepResizer.Core.Tests
             var types = new FakeTypes();
             FittingResult item = SizingEngine.Size(b.Graph, Rules(), 0.001, types).Fittings[0];
 
-            // DN40 has a 48.3 mm outer diameter; fitting connectors are physical, not
-            // nominal, diameters.
-            Assert.Equal(0.0483, FirstRequest(types), 1e-9);
-            Assert.Equal(0.0483, item.TargetSizeM, 1e-9);
+            // The pipe is resized to DN40; the fitting connector target must follow the
+            // nominal diameter (40 mm), not the outer pipe wall diameter (48.3 mm).
+            Assert.Equal(0.040, FirstRequest(types), 1e-9);
+            Assert.Equal(0.040, item.TargetSizeM, 1e-9);
             Assert.True(Has(item, FittingStatus.Resize));
             Assert.True(item.Changed);
+        }
+
+        [Test]
+        public void ConnectorDrivenItemUsesNominalDiameterNotOuterDiameter()
+        {
+            // DN250: nominal 250 mm, outer 273.1 mm. The connector target must be the
+            // nominal diameter (what Revit's pipe Diameter parameter and connector use),
+            // not the outer/physical pipe wall diameter.
+            var b = new GraphBuilder("Pump");
+            b.AddRootPort(PortDirection.Out);
+            NetworkNode p1 = b.Pipe("P1", 10.0, 20.0, 20.96,
+                sizes: StandardPipeSizes.MetricSteelSchedule40(), connectorMm: 20.0);
+            NetworkNode tap = b.Fitting("Tap", family: "B.I. Pipe Spud - BI Tap", sizeMm: 20.0);
+            NetworkNode p2 = b.Pipe("P2", 10.0, 20.0, 20.96,
+                sizes: StandardPipeSizes.MetricSteelSchedule40(), connectorMm: 20.0);
+            b.Connect(b.Root, 0, p1, 0);
+            b.Connect(p1, 1, tap, 0);
+            b.Connect(tap, 1, p2, 0);
+            b.DeadEnd(p2, 1);
+
+            var connectors = new FakeConnectorResizer();
+            SizingReport report = SizingEngine.Size(b.Graph, Rules(), 0.08, null, connectors);
+
+            Assert.True(report.Pipes[0].Changed);
+            Assert.Equal(0.250, report.Pipes[0].NewNominalM, 1e-9);
+
+            FittingResult result = report.Fittings[0];
+            Assert.True(Has(result, FittingStatus.ConnectorResize));
+            Assert.Equal(0.250, result.ConnectorTargets["Tap|port:0"], 1e-9);
+            Assert.Equal(0.250, result.ConnectorTargets["Tap|port:1"], 1e-9);
+        }
+
+        [Test]
+        public void EqualTeeConnectorTargetsUseNominalDiameterForAllPorts()
+        {
+            // Equal tee (3 ports) where all connected pipes remain DN20. The tee is
+            // still at DN15, so it needs connector resize. All targets must use the
+            // nominal diameter (20 mm), not the outer diameter (26.7 mm).
+            var b = new GraphBuilder("Pump");
+            b.AddRootPort(PortDirection.Out);
+            NetworkNode p1 = b.Pipe("P1", 10.0, 20.0, 20.96,
+                sizes: StandardPipeSizes.MetricSteelSchedule40(), connectorMm: 20.0);
+            NetworkNode tee = b.Fitting("Tee", 3, family: "Equal Tee - Generic", sizeMm: 15.0);
+            NetworkNode p2 = b.Pipe("P2", 10.0, 20.0, 20.96,
+                sizes: StandardPipeSizes.MetricSteelSchedule40(), connectorMm: 20.0);
+            NetworkNode p3 = b.Pipe("P3", 5.0, 20.0, 20.96,
+                sizes: StandardPipeSizes.MetricSteelSchedule40(), connectorMm: 20.0);
+            b.Connect(b.Root, 0, p1, 0);
+            b.Connect(p1, 1, tee, 0);
+            b.Connect(tee, 1, p2, 0);
+            b.Connect(tee, 2, p3, 0);
+            b.DeadEnd(p2, 1);
+            b.DeadEnd(p3, 1);
+
+            RuleSet rules = Rules();
+            rules.KeepCompliantSizes = true;
+
+            var connectors = new FakeConnectorResizer();
+            SizingReport report = SizingEngine.Size(b.Graph, rules, 0.0006, null, connectors);
+
+            // All pipes stay DN20.
+            Assert.False(report.Pipes[0].Changed);
+            Assert.False(report.Pipes[1].Changed);
+            Assert.False(report.Pipes[2].Changed);
+
+            FittingResult result = report.Fittings[0];
+            Assert.True(Has(result, FittingStatus.ConnectorResize));
+
+            // All three connector targets must be the nominal diameter (20 mm).
+            // DN20 outer diameter is 26.7 mm — that would be the wrong value.
+            Assert.Equal(3, result.ConnectorTargets.Count);
+            Assert.Equal(0.020, result.ConnectorTargets["Tee|port:0"], 1e-9);
+            Assert.Equal(0.020, result.ConnectorTargets["Tee|port:1"], 1e-9);
+            Assert.Equal(0.020, result.ConnectorTargets["Tee|port:2"], 1e-9);
         }
 
         private static double FirstRequest(FakeTypes types)
