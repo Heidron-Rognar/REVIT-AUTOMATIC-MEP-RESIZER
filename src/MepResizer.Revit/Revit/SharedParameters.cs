@@ -15,9 +15,9 @@ namespace MepResizer.Revit
     ///
     /// Design Flow, Velocity and Head Loss are instance parameters bound to the Pipes and
     /// Flex Pipes categories; Design Air Flow, Air Velocity and Air Pressure Loss are bound
-    /// to the Ducts and Flex Ducts categories. The definitions live in the project's shared
-    /// parameter file when one is set; otherwise the add-in keeps its own file next to its
-    /// settings.
+    /// to the Ducts and Flex Ducts categories. The add-in always uses its own shared
+    /// parameter file next to its settings, so an invalid or locked project shared
+    /// parameter file cannot stop the sizing results from being applied.
     /// </summary>
     internal static class SharedParameters
     {
@@ -40,7 +40,14 @@ namespace MepResizer.Revit
 
         public const string FileName = "MepResizerSharedParameters.txt";
 
-        /// <summary>Shared parameter file used when the project has none.</summary>
+        private static readonly HashSet<Guid> OwnParameterGuids = new HashSet<Guid>(
+            new[]
+            {
+                DesignFlowGuid, VelocityGuid, HeadLossGuid,
+                DesignAirFlowGuid, AirVelocityGuid, AirPressureLossGuid
+            });
+
+        /// <summary>Shared parameter file owned by the add-in.</summary>
         public static string DefaultFilePath
         {
             get
@@ -61,26 +68,25 @@ namespace MepResizer.Revit
             if (app == null) throw new ArgumentNullException(nameof(app));
 
             error = null;
-            if (string.IsNullOrWhiteSpace(groupName)) groupName = "MEP Resizer";
-            groupName = groupName.Trim();
+            groupName = CleanGroupName(groupName);
 
             string previousFile = app.SharedParametersFilename;
-            bool changedFile = false;
+            string ownFile = null;
+            bool temporaryFile = false;
 
             try
             {
-                if (string.IsNullOrEmpty(previousFile) || !File.Exists(previousFile))
-                {
-                    string path = DefaultFilePath;
-                    if (!File.Exists(path)) CreateFile(path, groupName);
-                    app.SharedParametersFilename = path;
-                    changedFile = true;
-                }
+                // Never depend on the model's shared parameter file: a corrupt file, a
+                // network path or an invalid datatype in it makes Revit throw
+                // "Error in readParamDatabase" before any parameter can be written.
+                ownFile = PrepareFile(groupName, out error, out temporaryFile);
+                if (ownFile == null) return false;
 
+                app.SharedParametersFilename = ownFile;
                 DefinitionFile file = app.OpenSharedParameterFile();
                 if (file == null)
                 {
-                    error = "The shared parameter file could not be opened.";
+                    error = "The add-in's shared parameter file could not be opened.";
                     return false;
                 }
 
@@ -153,15 +159,23 @@ namespace MepResizer.Revit
             }
             finally
             {
-                if (changedFile)
+                try
+                {
+                    app.SharedParametersFilename = previousFile ?? string.Empty;
+                }
+                catch (Exception)
+                {
+                    // Restoring the user's setting is best-effort; our file is valid.
+                }
+
+                if (temporaryFile && ownFile != null)
                 {
                     try
                     {
-                        app.SharedParametersFilename = previousFile;
+                        File.Delete(ownFile);
                     }
                     catch (Exception)
                     {
-                        // Leaving our file selected is harmless.
                     }
                 }
             }
@@ -259,6 +273,107 @@ namespace MepResizer.Revit
             if (changed) bindings.ReInsert(definition, existing);
         }
 
+        /// <summary>
+        /// Returns a valid shared parameter file owned by the add-in. A UTF-8 or malformed
+        /// file left by an older version is rewritten; if the usual location cannot be
+        /// written, a temporary file is used instead.
+        /// </summary>
+        private static string PrepareFile(string groupName, out string error, out bool temporaryFile)
+        {
+            error = null;
+            temporaryFile = false;
+
+            string path = DefaultFilePath;
+            try
+            {
+                if (!IsUsableSharedParameterFile(path))
+                {
+                    if (File.Exists(path))
+                    {
+                        try
+                        {
+                            File.Copy(path, path + ".bak", true);
+                        }
+                        catch (Exception)
+                        {
+                        }
+                    }
+
+                    CreateFile(path, groupName);
+                }
+
+                return path;
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    string fallback = Path.Combine(
+                        Path.GetTempPath(),
+                        "MepResizer-" + Guid.NewGuid().ToString("N") + ".txt");
+                    CreateFile(fallback, groupName);
+                    temporaryFile = true;
+                    return fallback;
+                }
+                catch (Exception inner)
+                {
+                    error = "The shared parameter file could not be prepared: " + ex.Message +
+                            " " + inner.Message;
+                    return null;
+                }
+            }
+        }
+
+        private static bool IsUsableSharedParameterFile(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return false;
+
+                byte[] bytes = File.ReadAllBytes(path);
+                if (bytes.Length < 2 || bytes[0] != 0xFF || bytes[1] != 0xFE) return false;
+
+                // Revit's shared parameter database is tab-delimited UTF-16 LE. A UTF-8
+                // file from an earlier version can make OpenSharedParameterFile throw
+                // "Error in readParamDatabase".
+                string text = Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+                if (text.IndexOf("*META\tVERSION\tMINVERSION", StringComparison.Ordinal) < 0 ||
+                    text.IndexOf("*PARAM\tGUID\tNAME", StringComparison.Ordinal) < 0)
+                {
+                    return false;
+                }
+
+                // Only the add-in's own definitions belong in this file. A malformed or
+                // foreign PARAM row can make Revit reject the whole database.
+                foreach (string line in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (!line.StartsWith("PARAM\t", StringComparison.Ordinal)) continue;
+
+                    string[] fields = line.Split('\t');
+                    Guid guid;
+                    if (fields.Length < 9 || !Guid.TryParse(fields[1], out guid) ||
+                        !OwnParameterGuids.Contains(guid))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static string CleanGroupName(string groupName)
+        {
+            if (string.IsNullOrWhiteSpace(groupName)) return "MEP Resizer";
+
+            string clean = groupName.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ').Trim();
+            return clean.Length == 0 ? "MEP Resizer" : clean;
+        }
+
         private static void CreateFile(string path, string groupName)
         {
             string folder = Path.GetDirectoryName(path);
@@ -271,10 +386,11 @@ namespace MepResizer.Revit
             text.AppendLine("*META\tVERSION\tMINVERSION");
             text.AppendLine("META\t2\t1");
             text.AppendLine("*GROUP\tID\tNAME");
-            text.AppendLine("GROUP\t1\t" + groupName);
-            text.AppendLine("*PARAM\tGUID\tNAME\tDATATYPE\tDATACATEGORY\tGROUP\tVISIBLE\tDESCRIPTION\tUSERMODIFIABLE");
+            text.AppendLine("GROUP\t1\t" + CleanGroupName(groupName));
+            text.AppendLine("*PARAM\tGUID\tNAME\tDATATYPE\tDATACATEGORY\tGROUP\tVISIBLE\tDESCRIPTION\tUSERMODIFIABLE\tHIDEWHENNOVALUE");
 
-            File.WriteAllText(path, text.ToString(), new UTF8Encoding(false));
+            // Encoding.Unicode writes the UTF-16 LE BOM that Revit expects.
+            File.WriteAllText(path, text.ToString(), Encoding.Unicode);
         }
     }
 }

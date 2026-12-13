@@ -983,8 +983,8 @@ namespace MepResizer.Revit.UI
                 (_ducts ? " duct(s) resized." : " pipe(s) resized."));
             text.AppendLine(summary.FittingsResized.ToString(CultureInfo.CurrentCulture) +
                 (_ducts
-                    ? " fitting(s), damper(s) or air terminal(s) switched to their new type."
-                    : " fitting(s) or valve(s) switched to their new type."));
+                    ? " fitting(s), damper(s) or air terminal(s) resized."
+                    : " fitting(s) or valve(s) resized."));
 
             if (_settings.WriteSharedParameters)
                 text.AppendLine(summary.ParametersWritten.ToString(CultureInfo.CurrentCulture) +

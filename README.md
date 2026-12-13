@@ -191,7 +191,7 @@ For ducts it creates three more, bound to the Ducts and Flex Ducts categories:
 | Air Velocity | HVAC velocity | Mean air velocity in the duct |
 | Air Pressure Loss | HVAC pressure | Pressure drop along the duct |
 
-The definitions go into the project's shared parameter file when one is set; otherwise the add-in uses `%APPDATA%\MepResizer\MepResizerSharedParameters.txt`. Existing bindings are left alone, except that the pipe and duct categories are added when they are missing. Pipes and ducts that were not resized record the values of their current size.
+The add-in keeps its definitions in its own shared parameter file at `%APPDATA%\MepResizer\MepResizerSharedParameters.txt`, written as a UTF-16 tab-delimited Revit database. It temporarily points Revit at that file and restores the model's previous shared parameter setting afterwards, so an invalid, locked or network-based project shared parameter file cannot stop the sizing results from being applied. Existing bindings are left alone, except that the pipe and duct categories are added when they are missing. Pipes and ducts that were not resized record the values of their current size.
 
 ## Project layout
 

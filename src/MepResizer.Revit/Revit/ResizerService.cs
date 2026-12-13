@@ -347,8 +347,9 @@ namespace MepResizer.Revit
         }
 
         /// <summary>
-        /// Applies the ticked results: resizes the pipes or ducts, switches the fittings,
-        /// valves, dampers and air terminals to their new type, and writes the shared parameters.
+        /// Applies the ticked results: resizes the pipes or ducts, switches size-coded
+        /// fittings to their new type or resizes connector-driven fittings, and writes the
+        /// shared parameters.
         /// Flow inputs are used for this sizing run only and are not written to family parameters.
         /// </summary>
         public ApplySummary Apply(SizingReport report)
@@ -367,7 +368,8 @@ namespace MepResizer.Revit
                     string error;
                     parametersBound = SharedParameters.EnsureBound(_doc, _doc.Application, _settings.SharedParameterGroup, _domain, out error);
                     if (!parametersBound)
-                        summary.Messages.Add("The shared parameters were not created: " + error);
+                        summary.Messages.Add("The shared parameters were not created: " + error +
+                            " The size changes were still applied.");
                 }
 
                 foreach (PipeSizingResult result in report.Pipes)
