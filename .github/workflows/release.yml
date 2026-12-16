@@ -38,19 +38,7 @@ jobs:
           dotnet-version: '8.x'
 
       - name: Run the tests
-        shell: pwsh
-        run: |
-          $output = & dotnet run --project tests/MepResizer.Core.Tests -c Release 2>&1
-          $exitCode = $LASTEXITCODE
-          $output | ForEach-Object { Write-Host $_ }
-          "### Core test output" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          $output | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          if ($exitCode -ne 0) {
-            $failures = @($output | Where-Object { $_ -match 'FAIL|failed|Failure|error [A-Z]+' })
-            $details = ($failures -join ' | ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-            Write-Host "::error title=Engine test failure::$details"
-          }
-          exit $exitCode
+        run: dotnet run --project tests/MepResizer.Core.Tests -c Release
 
   build:
     name: Revit ${{ matrix.revit }}
