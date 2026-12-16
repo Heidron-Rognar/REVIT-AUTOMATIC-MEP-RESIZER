@@ -22,7 +22,10 @@ namespace MepResizer.Core.Network
         LoopConservative = 4,
 
         /// <summary>The pipe is part of a loop and was left for the user to size.</summary>
-        LoopSkipped = 5
+        LoopSkipped = 5,
+
+        /// <summary>Sum of the entered open stub-out demands downstream of this pipe.</summary>
+        DownstreamStubOut = 6
     }
 
     public sealed class PipeFlow
@@ -60,14 +63,18 @@ namespace MepResizer.Core.Network
     /// The pipework is treated as a tree. Each connector of the root equipment feeds its own
     /// branch of the network (for example a supply side and a return side). For every pipe,
     /// its branch splits into the side toward the equipment and the far side:
-    ///   * if every end on the far side is known, the flow is that side's net demand
-    ///     (equipment drawing flow minus equipment feeding flow);
+    ///   * when all downstream terminals are known and include entered open stub-out demands,
+    ///     their net demand is authoritative, even if it disagrees with source flow;
+    ///   * otherwise, if every end on the far side is known, the flow is that side's net demand;
     ///   * otherwise, if every end on the equipment side is known, the flow is that side's
     ///     net supply;
     ///   * otherwise the root equipment's flow is assumed (conservative).
-    /// When both sides are known but disagree, the larger value is used and a warning is
-    /// reported. Pipes on a loop cannot be resolved this way and are sized for the largest
-    /// flow on the pipes feeding the loop.
+    /// When an open stub-out demand is entered downstream, those demands are authoritative:
+    /// each branch uses its own demand and upstream headers use the sum of the remaining
+    /// downstream demands, regardless of the equipment source flow. When there are no known
+    /// downstream stub-out demands, the source/equipment balancing rules apply. Pipes on a
+    /// loop cannot be resolved this way and are sized for the largest flow on the pipes feeding
+    /// the loop.
     /// </summary>
     public static class NetworkFlowSolver
     {
@@ -105,6 +112,8 @@ namespace MepResizer.Core.Network
             var sink = new double[count];
             var source = new double[count];
             var unknown = new int[count];
+            var knownStubOuts = new int[count];
+            var missingStubOuts = new List<string>();
 
             foreach (NetworkTerminal terminal in graph.Terminals)
             {
@@ -114,6 +123,7 @@ namespace MepResizer.Core.Network
                 if (terminal.FlowM3s.HasValue && terminal.FlowM3s.Value >= 0.0)
                 {
                     double q = terminal.FlowM3s.Value;
+                    if (terminal.IsOpenPipeEnd) knownStubOuts[terminal.NodeIndex]++;
                     // Equipment that feeds the run (an Out connector) supplies flow; everything
                     // else is taken to draw its design flow from the run. An open stub-out gets
                     // an In direction when its user-entered demand is applied.
@@ -123,6 +133,8 @@ namespace MepResizer.Core.Network
                 else
                 {
                     unknown[terminal.NodeIndex]++;
+                    if (terminal.IsOpenPipeEnd)
+                        missingStubOuts.Add(string.IsNullOrWhiteSpace(terminal.Name) ? Describe(graph.Nodes[terminal.NodeIndex]) : terminal.Name);
                 }
             }
 
@@ -277,6 +289,7 @@ namespace MepResizer.Core.Network
                 sink[p] += sink[node];
                 source[p] += source[node];
                 unknown[p] += unknown[node];
+                knownStubOuts[p] += knownStubOuts[node];
             }
 
             double totalSink = sink[root];
@@ -334,7 +347,14 @@ namespace MepResizer.Core.Network
 
                 double fromNear = Math.Abs(sourceNear - sinkNear);
 
-                if (farKnown && nearKnown)
+                if (farKnown && knownStubOuts[child] > 0)
+                {
+                    // Tenant/open-end demands are the design load. Do not let a larger or
+                    // smaller equipment connector flow override their sum on this branch.
+                    edgeFlow[i] = fromFar;
+                    edgeBasis[i] = FlowBasis.DownstreamStubOut;
+                }
+                else if (farKnown && nearKnown)
                 {
                     edgeFlow[i] = Math.Max(fromFar, fromNear);
                     edgeBasis[i] = fromFar >= fromNear ? FlowBasis.DownstreamEquipment : FlowBasis.UpstreamBalance;
@@ -424,6 +444,13 @@ namespace MepResizer.Core.Network
             if (rootFlow <= 0.0 && totalSource <= 0.0 && totalSink <= 0.0)
             {
                 solution.Warnings.Add("The equipment flow is zero, so no pipe carries any flow.");
+            }
+
+            if (missingStubOuts.Count > 0)
+            {
+                solution.Warnings.Add(string.Format(CultureInfo.InvariantCulture,
+                    "No flow was entered for open stub-out(s): {0}. Affected pipes may fall back to equipment source flow; enter each required tenant demand for demand-based sizing.",
+                    string.Join(", ", missingStubOuts)));
             }
 
             if (assumedCount > 0)
@@ -580,6 +607,8 @@ namespace MepResizer.Core.Network
             {
                 case FlowBasis.DownstreamEquipment:
                     return "Sum of connected equipment flows and stub-out demands beyond this pipe";
+                case FlowBasis.DownstreamStubOut:
+                    return "Sum of entered open stub-out demands beyond this pipe; equipment source flow ignored";
                 case FlowBasis.UpstreamBalance:
                     return "Source connector flow minus the flow already accounted for on the equipment side";
                 case FlowBasis.AssumedSourceFlow:

@@ -151,7 +151,7 @@ Each fitting and inline accessory on a run follows the pipes it connects. Revit 
 * **Size-coded families** (for example a valve with `DN50`, `DN80` types) are switched to the type whose connectors have the required size. The size of a type is read from temporary instances of the family's types; when that is not possible, it is predicted from the size parameters and the names of its types (`DN80`, `80 mm`, `3"`, `80`), calibrated on the item as it is now. Such a proposal is marked as not verified.
 * Fitting connector targets follow the nominal diameter of the connected pipe (Revit's pipe `Diameter` parameter and the segment size table). When a pipe's nominal diameter is not known, the connector diameter read from the model is used instead.
 * The pressure loss comes from the K or Cv coefficient of the family (connector, instance or type). When the family defines none, a typical coefficient is used if the rule set allows it; otherwise the item is reported as having no loss data and the run gets the allowance. A loss table or a specific loss defined by a family is not evaluated.
-* An item between pipes of different sizes is left unchanged only when its family needs a type change or its connectors cannot be resized. Otherwise each connector follows the pipe on its own side.
+* An item between pipes of different sizes is left unchanged only when its family needs a type change or its connectors cannot be resized. Otherwise each connector follows the pipe on its own side. A size-coded 90-degree elbow follows the downstream pipe; Revit places a reducer on the upstream side where the sizes differ.
 * An item whose size-coded family has no type of the new size is listed as "No type for the new size" and left unchanged.
 * After a type change the add-in checks the connectors of the item. If the new type does not have the expected size, the original type is restored and the item is reported. After a connector resize every changed connector is re-read in a subtransaction; if one cannot be set, the whole item is rolled back. The direct-radius, associated-parameter and mixed attempts are each isolated in their own subtransaction.
 * The add-in does not move or reconnect anything itself. It only changes pipe/duct sizes, size-coded family types, and the diameters of connector-driven piping fittings and accessories.
@@ -169,9 +169,10 @@ The pipework is followed from each connector of the equipment through pipes, fit
 
 * Each equipment connector carries its own entered or Revit-calculated flow; supply and return sides stay independent.
 * An unconnected connector on a pipe or flex pipe is an open stub-out. Its required flow is entered in Step 1 and counted as a downstream demand. A connected end cap is not presented as a demand.
-* A pipe takes the net flow of the known equipment and stub-out flows beyond it. Otherwise it takes the known flow on the equipment side. When neither side is known, the equipment flow is assumed and reported.
-* Pipes on a loop cannot be resolved and are sized for the largest adjacent flow, or left alone.
-* When both sides are known and disagree by more than 1 %, the larger value is used and the pipe is reported.
+* When all downstream terminal demands are known and include entered open stub-out demands, those demands are authoritative: a tenant branch is sized for that tenant's demand, and each upstream header is sized for the sum of the entered demands beyond it. The equipment source flow does not override them.
+* When there are no known stub-out demands downstream, the solver uses known equipment flows and upstream balance; if neither side is known, the equipment flow is assumed and reported.
+* Pipes on a loop cannot be resolved this way and are sized for the largest adjacent flow, or left alone.
+* When both sides are known and disagree by more than 1 % in a run without downstream stub-out demands, the larger value is used and the pipe is reported.
 * For several independent outlet runs, known connector flows size their own runs. When one or more connector flows are unavailable, the engine warns and assumes the overall equipment flow for those runs.
 
 ### Shared parameters

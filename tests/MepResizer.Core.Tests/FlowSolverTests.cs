@@ -1,3 +1,4 @@
+using MepResizer.Core.Hydraulics;
 using MepResizer.Core.Network;
 using MepResizer.Core.Rules;
 using MepResizer.Core.Sizing;
@@ -38,6 +39,38 @@ namespace MepResizer.Core.Tests
             Assert.Same(FlowBasis.UpstreamBalance, BasisOf(b, p1));
             Assert.Equal(0, b.FlowSolver.Warnings.Count);
             Assert.Equal(-1, b.FlowSolver.ParentNode[b.Graph.RootIndex]);
+        }
+
+        [Test]
+        public void MissingOpenStubOutFlowProducesAWarning()
+        {
+            var b = new GraphBuilder("Pump");
+            double sourceFlow = 0.005;
+            NetworkPort outlet = b.AddRootPort(PortDirection.Out);
+            outlet.FlowM3s = sourceFlow;
+            NetworkNode pipe = b.Pipe("Tenant branch", 5.0);
+            b.Connect(b.Root, 0, pipe, 0);
+            AddStubOutDemand(b, pipe, null, "Tenant");
+
+            b.Solve(sourceFlow * 1000.0);
+
+            Assert.True(HasWarning(b.FlowSolver, "No flow was entered for open stub-out"),
+                "The user should be told when an open-end demand is missing.");
+            Assert.Equal(sourceFlow * 1000.0, b.FlowLitersPerSecond(pipe.Index), 1e-12);
+
+            SizingReport report = SizingEngine.Size(b.Graph, new RuleSet
+            {
+                Name = "Missing tenant demand",
+                MaxVelocity = 2.0,
+                MaxGradientPaPerM = null
+            }, sourceFlow);
+            bool reportWarns = false;
+            foreach (string warning in report.Warnings)
+            {
+                if (warning.IndexOf("No flow was entered for open stub-out", System.StringComparison.OrdinalIgnoreCase) >= 0)
+                    reportWarns = true;
+            }
+            Assert.True(reportWarns, "The sizing report should surface the stub-out warning.");
         }
 
         [Test]
@@ -396,6 +429,98 @@ namespace MepResizer.Core.Tests
             Assert.Equal(0.75, b.FlowLitersPerSecond(second.Index), 1e-12);
             Assert.False(HasWarning(b.FlowSolver, "separate runs"),
                 "Explicit connector flows resolve the split between the runs.");
+        }
+
+        [Test]
+        public void TenantStubOutLoadsOverrideSourceAndAccumulateAlongTheHeader()
+        {
+            var b = new GraphBuilder("Pump");
+            double tenantDemand = UnitConverter.FlowToSi(50.0, FlowUnit.UsGallonsPerMinute);
+            double sourceFlow = UnitConverter.FlowToSi(400.0, FlowUnit.UsGallonsPerMinute);
+            NetworkPort outlet = b.AddRootPort(PortDirection.Out);
+            outlet.FlowM3s = sourceFlow;
+
+            NetworkNode headerBeforeFirstBranch = b.Pipe("Header before branch 1", 2.0);
+            NetworkNode tee1 = b.Fitting("Tee 1", 3);
+            NetworkNode branch1 = b.Pipe("Tenant 1 branch", 1.0);
+            NetworkNode headerBeforeSecondBranch = b.Pipe("Header before branch 2", 2.0);
+            NetworkNode tee2 = b.Fitting("Tee 2", 3);
+            NetworkNode branch2 = b.Pipe("Tenant 2 branch", 1.0);
+            NetworkNode headerBeforeThirdBranch = b.Pipe("Header before branch 3", 2.0);
+            NetworkNode tee3 = b.Fitting("Tee 3", 3);
+            NetworkNode branch3 = b.Pipe("Tenant 3 branch", 1.0);
+            NetworkNode headerBeforeFourthBranch = b.Pipe("Header before branch 4", 2.0);
+            NetworkNode branch4 = b.Pipe("Tenant 4 branch", 1.0);
+
+            b.Connect(b.Root, 0, headerBeforeFirstBranch, 0);
+            b.Connect(headerBeforeFirstBranch, 1, tee1, 0);
+            b.Connect(tee1, 1, branch1, 0);
+            b.Connect(tee1, 2, headerBeforeSecondBranch, 0);
+            b.Connect(headerBeforeSecondBranch, 1, tee2, 0);
+            b.Connect(tee2, 1, branch2, 0);
+            b.Connect(tee2, 2, headerBeforeThirdBranch, 0);
+            b.Connect(headerBeforeThirdBranch, 1, tee3, 0);
+            b.Connect(tee3, 1, branch3, 0);
+            b.Connect(tee3, 2, headerBeforeFourthBranch, 0);
+            b.Connect(headerBeforeFourthBranch, 1, branch4, 0);
+
+            AddStubOutDemand(b, branch1, tenantDemand, "Tenant 1");
+            AddStubOutDemand(b, branch2, tenantDemand, "Tenant 2");
+            AddStubOutDemand(b, branch3, tenantDemand, "Tenant 3");
+            AddStubOutDemand(b, branch4, tenantDemand, "Tenant 4");
+
+            b.Solve(sourceFlow * 1000.0);
+
+            Assert.Equal(200.0, ToGpm(b.FlowLitersPerSecond(headerBeforeFirstBranch.Index)), 1e-9);
+            Assert.Equal(150.0, ToGpm(b.FlowLitersPerSecond(headerBeforeSecondBranch.Index)), 1e-9);
+            Assert.Equal(100.0, ToGpm(b.FlowLitersPerSecond(headerBeforeThirdBranch.Index)), 1e-9);
+            Assert.Equal(50.0, ToGpm(b.FlowLitersPerSecond(headerBeforeFourthBranch.Index)), 1e-9);
+            Assert.Equal(50.0, ToGpm(b.FlowLitersPerSecond(branch1.Index)), 1e-9);
+            Assert.Equal(50.0, ToGpm(b.FlowLitersPerSecond(branch2.Index)), 1e-9);
+            Assert.Equal(50.0, ToGpm(b.FlowLitersPerSecond(branch3.Index)), 1e-9);
+            Assert.Equal(50.0, ToGpm(b.FlowLitersPerSecond(branch4.Index)), 1e-9);
+            Assert.Same(FlowBasis.DownstreamStubOut, BasisOf(b, headerBeforeFirstBranch));
+            Assert.Equal(0, b.FlowSolver.Warnings.Count,
+                "The difference from the source connector is intentional when stub-out demands are entered.");
+
+            SizingReport report = SizingEngine.Size(b.Graph, new RuleSet
+            {
+                Name = "Tenant loads",
+                MaxVelocity = 2.0,
+                MaxGradientPaPerM = null,
+                KeepCompliantSizes = false
+            }, sourceFlow);
+
+            PipeSizingResult sizedHeader = null;
+            foreach (PipeSizingResult result in report.Pipes)
+            {
+                if (result.NodeIndex == headerBeforeFirstBranch.Index) sizedHeader = result;
+            }
+
+            Assert.True(sizedHeader != null, "The header must be included in sizing.");
+            Assert.Equal(tenantDemand * 4.0, sizedHeader.FlowM3s, 1e-12);
+            Assert.Equal(HydraulicCalculator.Velocity(tenantDemand * 4.0, sizedHeader.NewInnerM),
+                sizedHeader.Velocity, 1e-9);
+        }
+
+        private static void AddStubOutDemand(GraphBuilder builder, NetworkNode pipe, double? demandM3s, string name)
+        {
+            builder.Graph.AddTerminal(new NetworkTerminal
+            {
+                NodeIndex = pipe.Index,
+                PortIndex = 1,
+                ElementNodeIndex = pipe.Index,
+                Kind = TerminalKind.DeadEnd,
+                Direction = PortDirection.In,
+                FlowM3s = demandM3s,
+                IsOpenPipeEnd = true,
+                Name = name + " stub-out"
+            });
+        }
+
+        private static double ToGpm(double litersPerSecond)
+        {
+            return UnitConverter.FlowFromSi(litersPerSecond / 1000.0, FlowUnit.UsGallonsPerMinute);
         }
 
         [Test]

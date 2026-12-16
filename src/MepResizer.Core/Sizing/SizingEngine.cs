@@ -668,6 +668,19 @@ namespace MepResizer.Core.Sizing
             if (needsConnectorResize && connectorProvider != null)
                 connectorProposal = connectorProvider.ProposeConnectorResize(node, fitting.ConnectorTargets);
 
+            // A size-coded 90-degree elbow has a single selected size, unlike a connector-driven
+            // elbow that can independently follow both ports. If its adjacent pipes differ, use
+            // the size on the downstream side so Revit can place one transition on the upstream
+            // side instead of leaving the old elbow size between both resized pipes.
+            double downstreamElbowTarget = 0.0;
+            FittingTypeProposal downstreamElbowProposal = null;
+            if (connectorProposal == null && (mixed || mixedTargets) && IsNinetyDegreeElbow(node) &&
+                TryGetDownstreamTarget(graph, node, fitting.ConnectorTargets, edgesByNode, out downstreamElbowTarget) &&
+                typeProvider != null)
+            {
+                downstreamElbowProposal = typeProvider.Propose(node, downstreamElbowTarget);
+            }
+
             bool connectorsAlreadyMatch = fitting.ConnectorTargets.Count > 0 && !needsConnectorResize;
 
             if (fitting.ReachedPipes.Count == 0)
@@ -695,6 +708,16 @@ namespace MepResizer.Core.Sizing
                 fitting.Notes = mixedTargets
                     ? "Each connector follows the pipe on its side; the item connects different sizes."
                     : "The round connectors follow the connected pipes; no type change is needed.";
+            }
+            else if (downstreamElbowProposal != null && !string.IsNullOrEmpty(downstreamElbowProposal.TypeKey))
+            {
+                fitting.Status |= FittingStatus.Resize;
+                fitting.HasTargetSize = true;
+                fitting.TargetSizeM = downstreamElbowTarget;
+                fitting.NewTypeKey = downstreamElbowProposal.TypeKey;
+                fitting.NewTypeName = downstreamElbowProposal.TypeName;
+                if (downstreamElbowProposal.Loss != null) fitting.LossData = downstreamElbowProposal.Loss;
+                fitting.Notes = "The 90-degree elbow follows the downstream pipe; a reducer is needed on the upstream side where sizes differ.";
             }
             else if (mixed || mixedTargets)
             {
@@ -740,6 +763,84 @@ namespace MepResizer.Core.Sizing
             }
 
             UpdateFittingLoss(node, rules, fluid, InnerForFittingLoss(results, fitting.ReachedPipes), fitting);
+        }
+
+        private static bool IsNinetyDegreeElbow(NetworkNode node)
+        {
+            if (node == null) return false;
+
+            string description = (node.FamilyName ?? string.Empty) + " " + (node.Name ?? string.Empty);
+            return description.IndexOf("elbow", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                   description.IndexOf("90", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>
+        /// Gets the size target of the elbow port farther from the selected equipment. In the
+        /// rooted network graph, that is the downstream side; ties are treated as ambiguous.
+        /// </summary>
+        private static bool TryGetDownstreamTarget(
+            NetworkGraph graph,
+            NetworkNode node,
+            IDictionary<string, double> connectorTargets,
+            List<NetworkEdge>[] edgesByNode,
+            out double targetM)
+        {
+            targetM = 0.0;
+            if (graph == null || node == null || connectorTargets == null || edgesByNode == null) return false;
+
+            var portTargets = new List<KeyValuePair<int, double>>();
+            foreach (NetworkPort port in node.Ports)
+            {
+                if (!port.IsConnected) continue;
+
+                double size;
+                if (!connectorTargets.TryGetValue(PortKey(node, port), out size) || !(size > 0.0)) continue;
+                portTargets.Add(new KeyValuePair<int, double>(port.Index, size));
+            }
+
+            if (portTargets.Count != 2) return false;
+
+            var distances = new int[graph.Nodes.Count];
+            for (int i = 0; i < distances.Length; i++) distances[i] = -1;
+
+            var queue = new Queue<int>();
+            distances[graph.RootIndex] = 0;
+            queue.Enqueue(graph.RootIndex);
+            while (queue.Count > 0)
+            {
+                int current = queue.Dequeue();
+                foreach (NetworkEdge edge in edgesByNode[current])
+                {
+                    int neighbour = OtherNode(edge, current);
+                    if (distances[neighbour] >= 0) continue;
+                    distances[neighbour] = distances[current] + 1;
+                    queue.Enqueue(neighbour);
+                }
+            }
+
+            int firstDistance = DownstreamDistance(graph, node, portTargets[0].Key, edgesByNode, distances);
+            int secondDistance = DownstreamDistance(graph, node, portTargets[1].Key, edgesByNode, distances);
+            if (firstDistance < 0 || secondDistance < 0 || firstDistance == secondDistance) return false;
+
+            targetM = firstDistance > secondDistance ? portTargets[0].Value : portTargets[1].Value;
+            return targetM > 0.0;
+        }
+
+        private static int DownstreamDistance(
+            NetworkGraph graph,
+            NetworkNode node,
+            int portIndex,
+            List<NetworkEdge>[] edgesByNode,
+            int[] distances)
+        {
+            int farthest = -1;
+            foreach (int pipeIndex in PipesBeyondPort(graph, node.Index, portIndex, edgesByNode))
+            {
+                if (pipeIndex >= 0 && pipeIndex < distances.Length && distances[pipeIndex] > farthest)
+                    farthest = distances[pipeIndex];
+            }
+
+            return farthest;
         }
 
         private static void UpdateFittingLoss(
