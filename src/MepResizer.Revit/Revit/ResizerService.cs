@@ -273,6 +273,13 @@ namespace MepResizer.Revit
 
                 if (!hasFlow)
                 {
+                    foreach (StubOutFlowInput stubOut in item.StubOutFlows)
+                    {
+                        if (stubOut.FlowM3s.HasValue) continue;
+                        notes.Add(item.Name + ": no flow was entered for open stub-out \"" + stubOut.Name +
+                            "\". Enter its required demand before sizing the connected " + work + ".");
+                    }
+
                     notes.Add(item.Name + ": no positive source flow or stub-out demand was entered, so its " + work + " was not sized.");
                     continue;
                 }
@@ -406,16 +413,10 @@ namespace MepResizer.Revit
                     }
                 }
 
-                // Let Revit propagate the new pipe diameters to their connectors before the
-                // fitting pass reads or writes those connectors.
-                try
-                {
-                    _doc.Regenerate();
-                }
-                catch (Exception)
-                {
-                }
-
+                // Apply fitting changes before a standalone regeneration of the resized pipes.
+                // Regenerating here can make Revit insert a transition on each side of a
+                // size-coded fitting while its original type is still in place. Changing the
+                // fitting first lets Revit resolve only the side that remains a different size.
                 foreach (FittingResult result in report.Fittings)
                 {
                     if (!result.CanApply) continue;
@@ -423,6 +424,14 @@ namespace MepResizer.Revit
                         ResizeFittingConnectors(result, summary);
                     else
                         ResizeFitting(result, summary);
+                }
+
+                try
+                {
+                    _doc.Regenerate();
+                }
+                catch (Exception)
+                {
                 }
 
                 transaction.Commit();

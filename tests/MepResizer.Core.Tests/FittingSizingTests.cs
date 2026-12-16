@@ -289,6 +289,51 @@ namespace MepResizer.Core.Tests
         }
 
         [Test]
+        public void SizeCodedNinetyDegreeElbowFollowsDownstreamPipeWhenPipeSizesDiffer()
+        {
+            var b = new GraphBuilder("Pump");
+            b.AddRootPort(PortDirection.Out);
+            var upstreamSizes = new List<PipeSize>
+            {
+                new PipeSize(0.020, 0.016, 0.0213),
+                new PipeSize(0.040, 0.035, 0.0422)
+            };
+            var downstreamSizes = new List<PipeSize>
+            {
+                new PipeSize(0.025, 0.020, 0.0267),
+                new PipeSize(0.032, 0.026, 0.0334),
+                new PipeSize(0.040, 0.035, 0.0422)
+            };
+            NetworkNode upstream = b.Pipe(
+                "P1", 10.0, 20.0, 16.0, system: "Chilled Water", sizes: upstreamSizes, connectorMm: 20.0);
+            NetworkNode elbow = b.Fitting(
+                "E1", family: "B.I 90 degree elbow", sizeMm: 20.0, portSizesMm: new[] { 20.0, 25.0 });
+            NetworkNode downstream = b.Pipe(
+                "P2", 10.0, 25.0, 20.0, system: "Domestic Water", sizes: downstreamSizes, connectorMm: 25.0);
+            b.Connect(b.Root, 0, upstream, 0);
+            b.Connect(upstream, 1, elbow, 0);
+            b.Connect(elbow, 1, downstream, 0);
+            b.DeadEnd(downstream, 1);
+
+            RuleSet rules = Rules();
+            rules.SystemFilter = "Domestic";
+            var types = new FakeTypes();
+
+            SizingReport report = SizingEngine.Size(b.Graph, rules, 0.001, types);
+            FittingResult result = report.Fittings[0];
+
+            Assert.False(report.Pipes[0].HasNewSize, "The upstream pipe is outside the selected system.");
+            Assert.True(report.Pipes[1].HasNewSize, "The downstream pipe is resized.");
+            Assert.True(result.Changed, "The elbow should switch to the downstream pipe size.");
+            Assert.True(Has(result, FittingStatus.Resize));
+            Assert.False(Has(result, FittingStatus.DifferentSizes));
+            Assert.Equal(report.Pipes[1].NewNominalM, result.TargetSizeM, 1e-9);
+            Assert.Equal(report.Pipes[1].NewNominalM, types.Requests[0], 1e-9);
+            Assert.Contains(result.Notes, "downstream pipe");
+            Assert.Contains(result.Notes, "upstream side");
+        }
+
+        [Test]
         public void ItemReachesPipesThroughOtherItems()
         {
             var b = new GraphBuilder("Pump");
