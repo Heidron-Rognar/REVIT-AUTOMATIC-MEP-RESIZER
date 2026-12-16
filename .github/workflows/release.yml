@@ -38,7 +38,14 @@ jobs:
           dotnet-version: '8.x'
 
       - name: Run the tests
-        run: dotnet run --project tests/MepResizer.Core.Tests -c Release
+        shell: pwsh
+        run: |
+          $output = & dotnet run --project tests/MepResizer.Core.Tests -c Release 2>&1
+          $exitCode = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          "### Core test output" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          $output | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          exit $exitCode
 
   build:
     name: Revit ${{ matrix.revit }}
