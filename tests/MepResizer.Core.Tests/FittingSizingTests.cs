@@ -552,6 +552,7 @@ namespace MepResizer.Core.Tests
 
             RuleSet rules = Rules();
             rules.KeepCompliantSizes = true;
+            rules.MaxGradientPaPerM = null;
 
             var connectors = new FakeConnectorResizer();
             SizingReport report = SizingEngine.Size(b.Graph, rules, 0.0006, null, connectors);
